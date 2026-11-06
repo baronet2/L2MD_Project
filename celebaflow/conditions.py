@@ -61,3 +61,8 @@ def cfg_dropout(y, p=0.1, gen=None):
     """Zero whole rows with probability p (classifier-free guidance dropout)."""
     keep = torch.rand(len(y), 1, generator=gen) >= p
     return y * keep
+
+
+def group_literals(subset, cell):
+    """A groups.csv row ("17-28", 3) -> {17: True, 28: True}; bit i of cell is the i-th attribute's value."""
+    return {int(a): bool((int(cell) >> i) & 1) for i, a in enumerate(subset.split("-"))}

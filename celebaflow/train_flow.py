@@ -9,6 +9,11 @@ Stage 2 (fine-tune with a label pair, flowtoy-style partial label observation; S
 Stage 2 labels are fixed per image (a fixed, partially labelled dataset): an image with both labels
 shows both with prob p_joint, otherwise one at random. For classifier-free guidance, each shown label
 is then dropped with prob p_drop_label and all labels with prob p_drop_all, resampled every batch.
+
+Step 3 (80-dim literal labels, see conditions.py), one of three exposure designs:
+    python -m celebaflow.train_flow --design natural --init <stage1 ckpt> --out ... --steps 30000
+    python -m celebaflow.train_flow --design balanced --init <stage1 ckpt> --out ... --steps 30000
+    python -m celebaflow.train_flow --design separate --attrs 17,28 --init <stage1 ckpt> --out ... --steps 10000
 Resumes automatically from <out>/ckpt.pt.
 """
 import argparse
@@ -17,9 +22,12 @@ import json
 import time
 from pathlib import Path
 
+import pandas as pd
 import torch
 import torchvision.utils as vutils
 
+from celebaflow.conditions import (cfg_dropout, group_literals, make_y, reveal_balanced, reveal_fixed,
+                                   reveal_natural)
 from celebaflow.data import CelebA64, observed_labels, to_float
 from celebaflow.sample import generate, model_velocity
 from celebaflow.unet import UNet
@@ -58,6 +66,48 @@ def build_labels(ds, args):
     return keep.nonzero().squeeze(1), full, obs, weights, summary
 
 
+def step3_label_fn(args, subsets):
+    """attrs (B, 40) bool on the CPU -> y (B, 80) for this design, after CFG dropout."""
+    attr_ids = tuple(int(a) for a in args.attrs.split(",")) if args.attrs else None
+
+    def labels(attrs):
+        if args.design == "natural":
+            y = reveal_natural(attrs)
+        elif args.design == "balanced":
+            y = reveal_balanced(attrs, subsets)
+        else:
+            y = reveal_fixed(attrs, attr_ids)
+        return cfg_dropout(y, args.p_uncond)
+    return labels
+
+
+def exposure_summary(labels, attrs, subsets, n=100_000):
+    """Fraction of training examples that reveal exactly each evaluated attribute subset, exactly each
+    single attribute of their union, and nothing; estimated from n draws of the label sampler."""
+    known = labels(attrs[torch.randint(len(attrs), (n,))])[:, :40].bool()
+    summary = {"frac_unconditional": float((~known.any(1)).float().mean())}
+    for s in subsets:
+        mask = torch.zeros(40, dtype=torch.bool)
+        mask[list(s)] = True
+        summary["frac_exact_" + "-".join(map(str, s))] = float((known == mask).all(1).float().mean())
+    singles = known[known.sum(1) == 1].float().sum(0) / n
+    for a in sorted({a for s in subsets for a in s}):
+        summary[f"frac_single_{a}"] = float(singles[a])
+    return summary
+
+
+def preview_labels(groups, attrs=None, n_rows=4):
+    """y for the preview grid, 16 samples per row: unconditional, then up to n_rows - 1 group conditions
+    (restricted to `attrs` for a separate-design model)."""
+    conds = []
+    for row in groups.itertuples():
+        lits = {a: v for a, v in group_literals(row.subset, row.cell).items() if attrs is None or a in attrs}
+        if lits and lits not in conds:
+            conds.append(lits)
+    ys = [make_y({})] + [make_y(c) for c in conds[:n_rows - 1]]
+    return torch.stack(ys).repeat_interleave(16, 0)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", default="data/celeba/celeba64.npz")
@@ -70,6 +120,11 @@ def main():
     ap.add_argument("--resample_obs", action="store_true",
                     help="redraw which labels an AB image reveals every batch (flowtoy rule) instead of fixing them")
     ap.add_argument("--clean", action="store_true", help="drop images where classifier and CelebA disagree on the pair")
+    ap.add_argument("--design", choices=["natural", "balanced", "separate"], help="step-3 exposure design")
+    ap.add_argument("--groups", default="figures/celeba/step3/groups.csv", help="step 3: the evaluated groups")
+    ap.add_argument("--attrs", help="design separate: the attributes this model is conditioned on, e.g. 17,28")
+    ap.add_argument("--p_uncond", type=float, default=0.1, help="step 3: fraction of fully unconditional examples")
+    ap.add_argument("--device", default="cuda")
     ap.add_argument("--p_drop_label", type=float, default=0.3)
     ap.add_argument("--p_drop_all", type=float, default=0.1)
     ap.add_argument("--steps", type=int, help="default: STAGE1/STAGE2_DEFAULTS")
@@ -86,19 +141,20 @@ def main():
     ap.add_argument("--snapshot_every", type=int, default=0, help="also keep EMA-only snapshots (for FID)")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
-    for k, v in (STAGE2_DEFAULTS if args.pair else STAGE1_DEFAULTS).items():
+    assert (args.design == "separate") == bool(args.attrs), "--attrs goes with --design separate"
+    for k, v in (STAGE2_DEFAULTS if args.pair or args.design else STAGE1_DEFAULTS).items():
         if getattr(args, k) is None:
             setattr(args, k, v)
 
     out = Path(args.out)
     (out / "samples").mkdir(parents=True, exist_ok=True)
-    dev = "cuda"
+    dev = args.device
     torch.manual_seed(args.seed)
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
 
     ds = CelebA64(args.data, "train")
-    n_labels = 2 if args.pair else 0
+    n_labels = 2 if args.pair else 80 if args.design else 0
     if args.pair:
         idx, full, obs, weights, summary = build_labels(ds, args)
         print("labels:", json.dumps(summary), flush=True)
@@ -106,6 +162,14 @@ def main():
         images, full, obs, weights = ds.images[idx].to(dev), full.to(dev), obs.to(dev), weights.to(dev)
     else:
         images = ds.images.to(dev)
+    if args.design:
+        groups = pd.read_csv(args.groups)
+        subsets = sorted({tuple(int(a) for a in s.split("-")) for s in groups.subset})
+        step3_labels = step3_label_fn(args, subsets)
+        summary = {"design": args.design, "attrs": args.attrs, "batch": args.batch, "steps": args.steps,
+                   **exposure_summary(step3_labels, ds.attrs, subsets)}
+        print("labels:", json.dumps(summary), flush=True)
+        json.dump(summary, open(out / "labels_summary.json", "w"), indent=2)
     print(f"{len(images)} training images on {dev}", flush=True)
 
     model = UNet(n_labels, ch=args.ch, dropout=args.dropout).to(dev)
@@ -132,6 +196,10 @@ def main():
     y_fixed = None
     if args.pair:  # rows of 16: uncond, A, B, A&B
         y_fixed = torch.tensor([[0, 0], [1, 0], [0, 1], [1, 1]], device=dev, dtype=torch.float).repeat_interleave(16, 0)
+    if args.design:
+        attrs = {int(a) for a in args.attrs.split(",")} if args.attrs else None
+        y_fixed = preview_labels(groups, attrs).to(dev)
+        x0_fixed = x0_fixed[:len(y_fixed)]
 
     logf = open(out / "log.jsonl", "a")
     t_start, running, n_run = time.time(), 0.0, 0
@@ -149,6 +217,8 @@ def main():
             y = observed_labels(full[bi], args.p_joint) if args.resample_obs else obs[bi]
             y = y * (torch.rand_like(y) >= args.p_drop_label)
             y = y * (torch.rand(args.batch, 1, device=dev) >= args.p_drop_all)
+        if args.design:
+            y = step3_labels(ds.attrs[bi.cpu()]).to(dev)
         x0 = torch.randn_like(x1)
         t = torch.rand(args.batch, device=dev)
         xt = (1 - t[:, None, None, None]) * x0 + t[:, None, None, None] * x1
@@ -173,7 +243,7 @@ def main():
             logf.flush()
             print(f"step {step:7d}  loss {rec['loss']:.4f}  gnorm {rec['gnorm']:.3f}  {el / 60:.1f} min", flush=True)
             running, n_run = 0.0, 0
-        if step % args.sample_every == 0 or step == args.steps:
+        if args.sample_every and (step % args.sample_every == 0 or step == args.steps):
             x = generate(model_velocity(ema, y_fixed), x0_fixed, n_steps=100)
             vutils.save_image((x + 1) / 2, out / "samples" / f"step{step:07d}.png", nrow=16)
         if step % args.ckpt_every == 0 or step == args.steps:

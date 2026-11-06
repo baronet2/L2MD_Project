@@ -78,3 +78,10 @@ def test_cfg_dropout_ten_percent_unconditional():
         assert abs(uncond - 0.1) < 0.005
         kept = (out != 0).any(1)
         assert torch.equal(out[kept], y[kept])
+
+
+def test_group_literals_bit_order():
+    from celebaflow.conditions import group_literals
+    assert group_literals("17-28", 3) == {17: True, 28: True}
+    assert group_literals("3-20", 1) == {3: True, 20: False}
+    assert group_literals("8-12-20-31", 2) == {8: False, 12: True, 20: False, 31: False}

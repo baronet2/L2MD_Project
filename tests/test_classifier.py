@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from celebaflow.classifier import (HeadLayout, loss_fn, loss_parts, noisy, sample_ci_labels, select_subsets,
+from celebaflow.classifier import (HeadLayout, accuracy_metrics, loss_fn, loss_parts, noisy, sample_ci_labels, select_subsets,
                                    train_indices)
 from celebaflow.independence import label_table
 
@@ -62,6 +62,21 @@ def test_select_subsets_other_modes():
     s = select_subsets(TABLE, n_attr=6, heads="sample1", seed=0)
     assert {k: len(v) for k, v in s.items()} == {2: 1, 3: 1, 4: 1}
     assert "-".join(map(str, s[2][0])) in {"0-1", "2-3"}    # drawn from subsets with a frequent cell
+
+
+def test_accuracy_metrics_perfect_and_baseline():
+    lay = HeadLayout({2: np.array([[0, 1]])})
+    attrs = torch.zeros(4, 40, dtype=torch.bool)
+    attrs[:3, 0] = True                                   # attr 0: 3 of 4 yes
+    attrs[0, 1] = True                                    # cells: [3, 1, 1, 0]
+    logits = torch.full((4, lay.n_logits), -20.0)
+    logits[:, :40] = torch.where(attrs, 20.0, -20.0)
+    logits[torch.arange(4), 40 + torch.tensor([3, 1, 1, 0])] = 20.0
+    m = accuracy_metrics(logits, attrs, lay)
+    assert m["single_acc"] == 1.0 and m["single_balanced_acc"] == 1.0
+    assert m["k2"]["joint_acc"] == 1.0 and m["k2"]["product_acc"] == 1.0
+    assert np.isclose(m["single_majority_acc"], (0.75 + 0.75 + 38) / 40)
+    assert m["k2"]["majority_acc"] == 0.5                 # cell 1 is the most common pattern
 
 
 def test_loss_parts_sum_to_loss():

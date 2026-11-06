@@ -116,6 +116,38 @@ def log_probs(logits, layout):
     return single_lp, {k: F.log_softmax(v, -1) for k, v in joint.items()}
 
 
+def product_cell_log_probs(single_lp, subs):
+    """log of prod_i p(attribute subs[i] = bit i of the cell): (N, S, 2^k) from single log-probs (N, 40, 2)."""
+    k = subs.shape[1]
+    lp_sub = single_lp[:, torch.as_tensor(subs, device=single_lp.device)]           # (N, S, k, 2)
+    cells = [sum(lp_sub[:, :, i, (c >> i) & 1] for i in range(k)) for c in range(2 ** k)]
+    return torch.stack(cells, -1)
+
+
+@torch.no_grad()
+def accuracy_metrics(logits, attrs, layout):
+    """Single outputs: mean accuracy and balanced accuracy over attributes (balanced only where both classes
+    occur) against an always-majority baseline. Joint outputs per k: how often the exact value pattern of an
+    attribute subset is predicted, by the joint head and by the product of single outputs, against always
+    predicting each subset's most common pattern."""
+    single_lp, joint_lp = log_probs(logits, layout)
+    pred, y = single_lp[..., 1] > single_lp[..., 0], attrs.bool()
+    pos, neg = y.float().sum(0), (~y).float().sum(0)
+    tpr = ((pred & y).float().sum(0) / pos).cpu().numpy()
+    tnr = ((~pred & ~y).float().sum(0) / neg).cpu().numpy()
+    both = ((pos > 0) & (neg > 0)).cpu().numpy()
+    out = {"single_acc": (pred == y).float().mean().item(),
+           "single_balanced_acc": float(((tpr + tnr) / 2)[both].mean()),
+           "single_majority_acc": torch.maximum(pos, neg).div(len(y)).mean().item()}
+    for k, subs in layout.subsets.items():
+        cells = cell_index(y[:, torch.as_tensor(subs, device=y.device)])                 # (N, S)
+        majority = torch.stack([torch.bincount(cells[:, s], minlength=2 ** k).max() for s in range(len(subs))])
+        out[f"k{k}"] = {"joint_acc": (joint_lp[k].argmax(-1) == cells).float().mean().item(),
+                        "product_acc": (product_cell_log_probs(single_lp, subs).argmax(-1) == cells).float().mean().item(),
+                        "majority_acc": majority.float().div(len(y)).mean().item()}
+    return out
+
+
 def train_indices(split):
     return np.nonzero(split == SPLITS["train"])[0]
 
@@ -238,12 +270,36 @@ def train(args):
     print("done", flush=True)
 
 
-def load_classifier(name, t, dev="cuda"):
-    ck = torch.load(RUNS / name / f"t{t:.1f}.pt", map_location=dev)
+def load_checkpoint(path, dev="cuda"):
+    ck = torch.load(path, map_location=dev)
     layout = HeadLayout.from_json(ck["layout"])
     net = make_classifier(layout.n_logits).to(dev)
     net.load_state_dict(ck["state_dict"])
-    return net.eval(), layout, ck["attr_names"]
+    return net.eval(), layout, ck
+
+
+def load_classifier(name, t, heads="full", dev="cuda"):
+    net, layout, ck = load_checkpoint(RUNS / name / f"{model_key(t, heads)}.pt", dev)
+    return net, layout, ck["attr_names"]
+
+
+@torch.no_grad()
+def val_accuracy(name, data, n_val=5000, batch=1000):
+    """accuracy_metrics of every model in a run on the first n_val val images (fixed noise, seed 1)."""
+    d = np.load(data)
+    va = np.nonzero(d["split"] == SPLITS["val"])[0][:n_val]
+    x1 = torch.from_numpy(d["images"][va]).permute(0, 3, 1, 2).contiguous().cuda()
+    attrs = torch.from_numpy(d["attrs"][va]).cuda()
+    x0 = torch.randn(x1.shape, generator=torch.Generator().manual_seed(1)).cuda()
+    out = {}
+    for path in sorted((RUNS / name).glob("t*.pt")):
+        net, layout, ck = load_checkpoint(path)
+        logits = []
+        for i in range(0, len(x1), batch):
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                logits.append(net(noisy(to_float(x1[i:i + batch]), ck["t"], x0[i:i + batch])).float())
+        out[path.stem] = {"step": ck["step"], **accuracy_metrics(torch.cat(logits), attrs, layout)}
+    return out
 
 
 @torch.no_grad()
@@ -279,8 +335,14 @@ def main():
     ap.add_argument("--cache", action="store_true", help="write t=1 probabilities for all images to clf_probs.npy")
     ap.add_argument("--sample_ci_labels", help="write conditionally independent labels for --split to this .npy")
     ap.add_argument("--split", default="train")
+    ap.add_argument("--accuracy", action="store_true", help="validation accuracies of every model in the run")
     args = ap.parse_args()
 
+    if args.accuracy:
+        acc = val_accuracy(args.name, args.data)
+        json.dump(acc, open(RUNS / args.name / "val_accuracy.json", "w"), indent=1)
+        print(json.dumps(acc, indent=1))
+        return
     if args.cache or args.sample_ci_labels:
         d = np.load(args.data)
         keep = np.ones(len(d["split"]), bool) if args.cache else d["split"] == SPLITS[args.split]

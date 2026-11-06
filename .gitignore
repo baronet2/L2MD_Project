@@ -6,3 +6,5 @@ data/
 slurm/*.out
 runs/celeba/**/*.pt
 runs/celeba/*.pt
+/data
+/results

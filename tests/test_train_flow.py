@@ -39,3 +39,6 @@ def test_design_runs_from_stage1(fake_data, monkeypatch, design, extra):
     assert ck["ema"]["yemb.weight"].shape[1] == 80
     summary = json.load(open(out / "labels_summary.json"))
     assert summary["design"] == design and abs(summary["frac_unconditional"] - 0.1) < 0.02
+    from celebaflow.unet import load_ema
+    model, _ = load_ema(out / "ckpt.pt", dev="cpu")
+    assert model.n_labels == 80

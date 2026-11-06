@@ -24,7 +24,7 @@
 At w = 1 the product targets p(x)·Πᵢ p(aᵢ|x) and the joint targets p(x|S); for w > 1 both are tilted.
 
 **Three exposure designs (user: try all three).**
-- **(a) natural:** one conditional model. Each training example reveals a random set of m literals of its own labels, m uniform on {0, 1, 2, 3, 4}, attributes chosen uniformly. The joint condition of a given size-k group is therefore seen far less often than each of its single literals. This is part of what "joint" costs in practice.
+- **(a) natural:** one conditional model. Each training example reveals a random set of m literals of its own labels, m uniform on {1, 2, 3, 4}, attributes chosen uniformly. The joint condition of a given size-k group is therefore seen far less often than each of its single literals. This is part of what "joint" costs in practice.
 - **(b) balanced:** one conditional model, same images, but the revealed set is drawn so that each evaluated group's full attribute subset is revealed as often as each of its single attributes. Half the examples reveal one of the evaluated subsets (uniformly), half reveal one single attribute from their union (uniformly). The image distribution is unchanged; only which labels are shown changes. This differs from Ethan's `_bal`, which reweighted images and so changed the target.
 - **(c) separate models:** for each evaluated attribute subset T, a joint model J_T conditioned only on T's literals (or unknown). For each attribute a in their union, a single model P_a conditioned only on a (or unknown). Every model gets the same number of fine-tuning steps from the stage-1 checkpoint, so each condition gets equal training. Product: v_u + Σᵢ w·(P_aᵢ(aᵢ) − P_aᵢ(∅)); joint: v_u + w·(J_T(S) − J_T(∅)), each difference taken within one model. v_u is the stage-1 model in (c), and the conditional model's own unconditional output in (a) and (b).
 - In every design, 10% of examples are fully unconditional (CFG dropout), as in stage 2 of `train_flow.py`.
@@ -83,11 +83,11 @@ At w = 1 the product targets p(x)·Πᵢ p(aᵢ|x) and the joint targets p(x|S);
 
 **Interfaces:**
 - `make_y(literals: dict[int, bool], n_attr=40) -> Tensor (80,)`, using the (known, value) encoding.
-- `reveal_natural(attrs (B,40) bool, max_m=4, gen) -> Tensor (B,80)`, design (a).
+- `reveal_natural(attrs (B,40) bool, max_m=4, gen) -> Tensor (B,80)`, design (a), m uniform on {1..max_m}.
 - `reveal_balanced(attrs, subsets: list[tuple], gen) -> Tensor (B,80)`, design (b): half one evaluated subset, half one single attribute from their union.
 - `reveal_fixed(attrs, attr_ids: tuple, gen) -> Tensor (B,80)`, design (c): always these attributes (with CFG dropout applied by the caller).
 
-- [ ] Tests: encoding round trip for present/absent/unknown; `reveal_natural` never reveals > 4 and reveals true values; `reveal_balanced` frequencies within 2% of the target over 100k draws; `reveal_fixed` reveals exactly its attributes.
+- [ ] Tests: encoding round trip for present/absent/unknown; `reveal_natural` reveals 1–4 literals with true values; after CFG dropout every design is unconditional on 10% ± 0.5% of 100k draws; `reveal_balanced` frequencies within 2% of the target over 100k draws; `reveal_fixed` reveals exactly its attributes.
 - [ ] Implement; commit.
 
 ### Task 4: Conditional training for the three designs (`celebaflow/train_flow.py`)

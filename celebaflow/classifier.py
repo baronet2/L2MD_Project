@@ -192,7 +192,7 @@ def train(args):
     attrs = torch.from_numpy(attrs).to(dev)
     va = np.nonzero(d["split"] == SPLITS["val"])[0][:5000]
     val_x1 = torch.from_numpy(d["images"][va]).permute(0, 3, 1, 2).contiguous().to(dev)
-    val_attrs = torch.from_numpy(np.load(args.val_labels) if args.val_labels else d["attrs"][va]).to(dev)
+    val_attrs = torch.from_numpy(np.load(args.val_labels)[:len(va)] if args.val_labels else d["attrs"][va]).to(dev)
     val_x0 = torch.randn(val_x1.shape, generator=torch.Generator().manual_seed(1)).to(dev)
 
     # one model per (t, heads) pair; a single --heads value applies to every t
@@ -330,7 +330,7 @@ def main():
     ap.add_argument("--data", default="data/celeba/celeba64.npz")
     ap.add_argument("--table", default="results/celeba/independence/label_table.csv.gz")
     ap.add_argument("--labels", help="(n_train, 40) bool .npy replacing the CelebA train labels")
-    ap.add_argument("--val_labels", help="(5000, 40) bool .npy replacing the CelebA val labels")
+    ap.add_argument("--val_labels", help="(n_val, 40) bool .npy replacing the CelebA val labels (first 5000 used)")
     ap.add_argument("--steps", type=int, default=20000)
     ap.add_argument("--batch", type=int, default=256)
     ap.add_argument("--lr", type=float, default=1e-3)

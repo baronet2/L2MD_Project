@@ -64,3 +64,17 @@ def test_uncond_mismatch_per_model():
     r = [r for r in rows if r["model"] == "P7"][0]
     assert r["mismatch"] == pytest.approx(abs(0.7 - 2.0) * math.sqrt(D), rel=1e-5)
     assert r["guidance"] == pytest.approx(abs(p7.at({7: False}) - 0.7) * math.sqrt(D), rel=1e-5)
+
+
+def test_evaluate_cell_fid_only_with_enough_real_images():
+    from celebaflow.step3_eval import evaluate_cell
+    rng = np.random.default_rng(0)
+    imgs = torch.zeros(300, 3, 64, 64, dtype=torch.uint8)
+    probs = torch.full((300, 40), 0.9)
+    judge = lambda x: probs[:len(x)]
+    features = lambda x: rng.normal(size=(len(x), 8))
+    small = evaluate_cell(imgs, {0: True}, judge, features, rng.normal(size=(500, 8)))
+    assert small["hit_rate"] == 1.0 and small["n_samples"] == 300 and small["fid"] is None
+    assert abs(small["kid"]) < 0.05
+    big = evaluate_cell(imgs, {0: False}, judge, features, rng.normal(size=(2000, 8)))
+    assert big["hit_rate"] == 0.0 and big["fid"] is not None

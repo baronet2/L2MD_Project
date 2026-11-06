@@ -57,7 +57,7 @@ At w = 1 the product targets p(x)·Πᵢ p(aᵢ|x) and the joint targets p(x|S);
   - (c): about 461k per model condition;
   - (a): almost no exact reveals of a subset.
   - Correction to Task 4: the full plan's claim that (c) and (b) single-attribute exposure are about equal was wrong. (b) gave about 680 steps' worth per single attribute, against 9k for (c).
-- **Evaluation:** samples per cell and the w grid are set from a measured B200 throughput (jobs `speed_eager` / `speed_compiled`) so that evaluation fits the remaining budget; the values used are recorded in each `args_*.json`.
+- **Evaluation:** measured throughput is about 4,000 image-forward-passes/s on a B200 eager (job `speed_eager`) and about 6,300/s compiled on an H200 after compiling (`speed_compiled`). With about 2 h of training, evaluation uses 500 samples per cell, w ∈ {1, 2, 4, 8, 12, 20}, 100 Euler steps, `--compile`, and grids at w ∈ {1, 4, 8}. That is about 2.5e7 passes, 1.1–1.75 GPU-hours, run as 4 jobs (natural, balanced, separate, separate_sym). The values used are recorded in each `args_*.json`.
 - **Stage-1 FID:** 5k samples at 100k and 200k steps only.
 
 ## Open questions for the user (block Task 1)

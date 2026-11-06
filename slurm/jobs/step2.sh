@@ -4,5 +4,5 @@
 set -euo pipefail
 NAME=$1; shift
 mkdir -p results/celeba/independence/$NAME
-~/.claude/skills/setting-up-analysis-environments/scripts/capture_env.sh results/celeba/independence/$NAME/env.txt
+slurm/capture_env.sh results/celeba/independence/$NAME/env.txt
 python -u -m celebaflow.independence classifiers --name "$NAME" "$@"

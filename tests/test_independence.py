@@ -1,6 +1,7 @@
 import numpy as np
 
-from celebaflow.independence import cell_index, group_counts, group_name, label_table
+from celebaflow.data import cell_index
+from celebaflow.independence import group_counts, group_name, label_table
 
 ATTRS = np.array([[1, 1, 0], [1, 0, 0], [0, 1, 1], [0, 0, 1]], bool)
 
@@ -75,3 +76,38 @@ def test_summary_min_test_count():
                               "nll_diff": [0.0], "nll_diff_lo": [0.0], "nll_diff_hi": [0.0]})
     s = summarize(by_group, by_subset, min_n_test=30)
     assert s["k2"]["t1.0"]["n_groups"] == 1 and s["k2"]["t1.0"]["abs_gap_median"] == 0.1
+
+
+def test_evaluate_t_sums_match_direct_computation():
+    import torch
+    import torch.nn as nn
+    from celebaflow.classifier import HeadLayout, log_probs, product_cell_log_probs
+    from celebaflow.independence import evaluate_t
+
+    lay = HeadLayout({2: np.array([[0, 1], [2, 3]]), 3: np.array([[0, 1, 2]])})
+    fixed = torch.randn(lay.n_logits, generator=torch.Generator().manual_seed(0))
+
+    class Stub(nn.Module):  # same logits for every image
+        def forward(self, x):
+            return fixed.expand(len(x), -1)
+
+    attrs = torch.zeros(5, 40, dtype=torch.bool)
+    attrs[[0, 1, 2], 0] = True
+    attrs[[1, 3], 1] = True
+    attrs[[0, 4], 3] = True
+    x1 = torch.zeros(5, 3, 64, 64, dtype=torch.uint8)
+    acc = evaluate_t(Stub(), lay, x1, attrs, torch.zeros(5, 3, 64, 64), 1.0, batch=2, dev="cpu")
+
+    s_lp, j_lp = log_probs(fixed[None], lay)
+    for k, subs in lay.subsets.items():
+        gap = (j_lp[k] - product_cell_log_probs(s_lp, subs))[0]                  # (S, 2^k)
+        a = acc[k]
+        cells = cell_index(attrs[:, torch.as_tensor(subs)])                         # (5, S)
+        assert torch.allclose(torch.cat(a["g_true"]), gap.gather(1, cells.T).T, atol=1e-5)
+        assert torch.allclose(a["all_sum"].reshape(len(subs), -1) / 5, gap, atol=1e-5)
+        n = a["pos_n"].reshape(len(subs), -1)
+        for s in range(len(subs)):
+            for c in range(2 ** k):
+                assert n[s, c] == (cells[:, s] == c).sum()
+                if n[s, c] > 0:
+                    assert torch.isclose(a["pos_sum"].reshape(len(subs), -1)[s, c] / n[s, c], gap[s, c], atol=1e-5)

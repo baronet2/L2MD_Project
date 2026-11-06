@@ -5,7 +5,7 @@
 set -euo pipefail
 D=results/celeba/classifiers
 mkdir -p $D/ci
-~/.claude/skills/setting-up-analysis-environments/scripts/capture_env.sh $D/ci/env.txt
+slurm/capture_env.sh $D/ci/env.txt
 for split_seed in train:0 val:1 test:2; do
     split=${split_seed%:*}; seed=${split_seed#*:}
     python -u -m celebaflow.classifier --name celeba --heads sample1000 \

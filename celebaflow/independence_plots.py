@@ -14,6 +14,9 @@ import pandas as pd
 import torch
 import torchvision.utils as vutils
 
+from celebaflow.classifier import RUNS, noisy
+from celebaflow.data import SPLITS, to_float
+
 # Reference palette (dataviz skill), first three categorical slots: distinguishable for all CVD types.
 BLUE, ORANGE, AQUA = "#2a78d6", "#eb6834", "#1baf7a"
 K_COLORS = {2: BLUE, 3: ORANGE, 4: AQUA}
@@ -138,7 +141,7 @@ def plot_score_error_vs_t(err, out):
 
 def plot_classifier_performance(acc, out):
     """Validation performance of the per-t classifiers (val_accuracy.json written by classifier --accuracy)."""
-    rows = sorted((float(key[1:4]), m) for key, m in acc.items())
+    rows = sorted(((float(key[1:4]), m) for key, m in acc.items()), key=lambda r: r[0])
     ts = [t for t, _ in rows]
     fig, (left, right) = plt.subplots(1, 2, figsize=(8.4, 4.0))
     left.plot(ts, [100 * m["single_acc"] for _, m in rows], color=BLUE, lw=2, marker="o", ms=5, label="accuracy")
@@ -164,8 +167,8 @@ def plot_classifier_performance(acc, out):
 
 def plot_noise_levels(imgs_uint8, ts, x0, out):
     """What each classifier sees: the same images at each noise level t."""
-    x1 = imgs_uint8.float() / 127.5 - 1
-    rows = [((1 - t) * x0 + t * x1).clamp(-1, 1) for t in ts]
+    x1 = to_float(imgs_uint8)
+    rows = [noisy(x1, t, x0).clamp(-1, 1) for t in ts]
     grid = vutils.make_grid(torch.cat(rows), nrow=len(x1), padding=2, pad_value=1, normalize=True, value_range=(-1, 1))
     fig, ax = plt.subplots(figsize=(0.9 * len(x1) + 0.8, 0.9 * len(ts)))
     ax.imshow(grid.permute(1, 2, 0).numpy())
@@ -189,7 +192,7 @@ def main():
     res, out = Path(args.results), Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
-    acc = json.load(open(Path("results/celeba/classifiers") / args.real / "val_accuracy.json"))
+    acc = json.load(open(RUNS / args.real / "val_accuracy.json"))
     plot_classifier_performance(acc, out / "fig7_classifier_performance.png")
     for key, m in sorted(acc.items()):
         print(f"{key}: step {m['step']}  acc {100 * m['single_acc']:.2f}  balanced {100 * m['single_balanced_acc']:.2f}  "
@@ -217,12 +220,12 @@ def main():
         plot_lift_vs_gap(table, real_g, out / "fig4_lift_vs_gap.png")
         plot_score_error_vs_t(load(args.real, "score_error.csv"), out / "fig5_score_error_vs_t.png")
         for name in (args.real, args.control):
-            p = Path("figures/celeba/independence") / f"step2_{name}.json"
+            p = out / f"step2_{name}.json"
             if p.exists():
                 print(name, json.dumps(json.load(open(p)), indent=1))
 
     d = np.load(args.data)
-    te = np.nonzero(d["split"] == 2)[0][:8]
+    te = np.nonzero(d["split"] == SPLITS["test"])[0][:8]
     imgs = torch.from_numpy(d["images"][te]).permute(0, 3, 1, 2)
     plot_noise_levels(imgs, [0.2, 0.4, 0.6, 0.8, 0.9, 1.0], torch.randn(imgs.shape, generator=torch.Generator().manual_seed(0)),
                       out / "fig6_noise_levels.png")

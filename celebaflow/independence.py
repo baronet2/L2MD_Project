@@ -17,8 +17,8 @@ import numpy as np
 import pandas as pd
 import torch
 
-from celebaflow.classifier import RUNS, load_checkpoint, log_probs, noisy, product_cell_log_probs
-from celebaflow.data import SPLITS, cell_index, to_float  # noqa: F401  (cell_index re-exported)
+from celebaflow.classifier import RUNS, load_checkpoint, log_probs, model_key, noisy, product_cell_log_probs
+from celebaflow.data import SPLITS, cell_index, to_float
 
 
 def group_name(attr_names, subset, cell):
@@ -77,7 +77,7 @@ def summarize_labels(table, n_top=20):
 
 def run_labels(args):
     d = np.load(args.data)
-    split = {"train": 0, "val": 1, "test": 2}[args.split]
+    split = SPLITS[args.split]
     attrs = d["attrs"][d["split"] == split]
     names = [str(n) for n in d["attr_names"]]
     table = label_table(attrs, names, args.max_k, args.min_count)
@@ -88,7 +88,7 @@ def run_labels(args):
                "max_k": args.max_k, **summarize_labels(table)}
     Path(args.summary).parent.mkdir(parents=True, exist_ok=True)
     json.dump(summary, open(args.summary, "w"), indent=1)
-    print(json.dumps({k: v for k, v in summary.items()}, indent=1))
+    print(json.dumps(summary, indent=1))
 
 
 def cell_gaps(single_lp, joint_lp, layout):
@@ -119,14 +119,13 @@ def load_test(data, labels_test=None, seed=0):
 
 
 @torch.no_grad()
-def evaluate_t(net, layout, x1, attrs, x0, t, batch=500):
+def evaluate_t(net, layout, x1, attrs, x0, t, batch=500, dev="cuda"):
     """Accumulate, for one classifier, the per-image gap at each image's true cell (N, S) and per-cell sums."""
     acc = {k: {"g_true": [], "lp_joint": 0.0, "pos_sum": 0.0, "pos_abs": 0.0, "pos_n": 0.0, "all_sum": 0.0}
            for k in layout.subsets}
     for i in range(0, len(x1), batch):
-        xb = noisy(to_float(x1[i:i + batch].cuda()), t, x0[i:i + batch].cuda())
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            logits = net(xb).float()
+        xb = noisy(to_float(x1[i:i + batch].to(dev)), t, x0[i:i + batch].to(dev))
+        logits = net(xb)  # fp32: bf16 rounding of the logits would add a positive floor to mean |gap|
         single_lp, joint_lp = log_probs(logits, layout)
         gaps = cell_gaps(single_lp, joint_lp, layout)
         y = attrs[i:i + batch]
@@ -149,7 +148,6 @@ def evaluate(name, heads, table, ts, data, labels_test=None, seed=0):
     """by_group: per group and t, the gap on test images that have the group (n_test of them) and on all images.
     by_subset: per attribute subset and t, held-out NLL of the true cell under the joint output and under the
     product; nll_diff = NLL_prod - NLL_joint > 0 means the joint output predicts better."""
-    from celebaflow.classifier import model_key
     x1, attrs, x0 = load_test(data, labels_test, seed)
     n = len(x1)
     by_group, by_subset = [], []
@@ -183,7 +181,6 @@ def evaluate(name, heads, table, ts, data, labels_test=None, seed=0):
 def score_error(name, heads, groups, ts, data, labels_test=None, n_img=500, batch=100, seed=0):
     """Per group and t: mean ||grad_x gap|| / mean ||grad_x log p_joint(S | x_t)|| over up to n_img test images
     that have S, i.e. the size of naive guidance's direction error relative to the joint guidance direction."""
-    from celebaflow.classifier import model_key
     x1, attrs, x0 = load_test(data, labels_test, seed)
     rows = []
     for t in ts:
@@ -235,17 +232,18 @@ def run_classifiers(args):
     out.mkdir(parents=True, exist_ok=True)
     by_group.to_csv(out / "by_group.csv.gz", index=False)
     by_subset.to_csv(out / "by_subset.csv.gz", index=False)
-    t_ref = min(ts, key=lambda t: abs(t - 0.6))  # rank groups by their gap at a mid noise level
-    mid = by_group[(by_group.t == t_ref) & (by_group.n_test >= 30)]
-    top = mid.sort_values("abs_gap_pos", ascending=False).head(50)
-    groups = table.set_index("name").loc[top["name"], ["k", "subset", "cell"]].reset_index()
+    # Groups for the gradient comparison are picked from the training-label table (largest |log lift| among
+    # groups with >=100 test images), not by their test gap: picking by test gap and then measuring on the
+    # same images overstates the error.
+    big = by_group[(by_group.t == ts[0]) & (by_group.n_test >= 100)]["name"]
+    cand = table[table["name"].isin(big)].assign(abs_lift=lambda d: d.log_lift.abs())
+    groups = cand.sort_values("abs_lift", ascending=False).head(50)[["name", "k", "subset", "cell"]]
     err = score_error(args.name, args.heads, groups, ts, args.data, args.labels_test)
     err.to_csv(out / "score_error.csv", index=False)
-    summary = {"name": args.name, "heads": args.heads, "labels_test": args.labels_test,
+    summary = {"name": args.name, "heads": args.heads, "labels_test": args.labels_test, "noise_seed": 0,
                **summarize(by_group, by_subset),
-               "relative_score_error_median_by_t": err.groupby("t").relative_error.median().round(4).to_dict()}
-    summary["relative_score_error_median_by_t"] = {f"t{t:.1f}": v for t, v in
-                                                   summary["relative_score_error_median_by_t"].items()}
+               "relative_score_error_median_top50_by_label_lift": {
+                   f"t{t:.1f}": round(v, 4) for t, v in err.groupby("t").relative_error.median().items()}}
     path = Path(args.summary_dir) / f"step2_{args.name}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     json.dump(summary, open(path, "w"), indent=1)

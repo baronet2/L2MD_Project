@@ -7,7 +7,7 @@ One ResNet-50 per t sees x_t = (1-t) x0 + t x1 (t=1 is the clean image). Every m
 All models train in one process on one GPU; each step draws one batch of images and one noise draw,
 and every model trains on that batch noised to its own t. The t=1 model is also the attribute judge.
 
-    python -m celebaflow.classifier --name celeba --ts 0.2,0.4,0.6,0.8,0.9,1.0
+    python -m celebaflow.classifier --name celeba --ts 0.2,0.4,0.6,0.8,0.9,1.0   # --heads sample1000 by default
     python -m celebaflow.classifier --name celeba --cache                 # t=1 probabilities -> data/celeba/clf_probs.npy
     python -m celebaflow.classifier --name celeba --sample_ci_labels out.npy --split train --seed 0
 """
@@ -78,7 +78,8 @@ def select_subsets(table, n_attr=40, heads="full", n_quad_top=1000, n_quad_rando
     rest = list(by_subset.index[n_quad_top:])
     rng = np.random.default_rng(seed)
     rand = [rest[i] for i in rng.choice(len(rest), min(n_quad_random, len(rest)), replace=False)]
-    out[4] = np.array([[int(a) for a in s.split("-")] for s in top + rand])
+    if top + rand:
+        out[4] = np.array([[int(a) for a in s.split("-")] for s in top + rand])
     return out
 
 
@@ -216,6 +217,7 @@ def train(args):
     heads = heads * len(ts) if len(heads) == 1 else heads
     assert len(heads) == len(ts), (args.ts, args.heads)
     keys = [model_key(t, h) for t, h in zip(ts, heads)]
+    assert len(set(keys)) == len(keys), f"two models would save to the same file: {keys}"
     table = pd.read_csv(args.table)
     layouts = [HeadLayout(select_subsets(table, len(attr_names), h, seed=args.seed), len(attr_names)) for h in heads]
     print(f"{len(images)} training images; outputs per model: "
@@ -297,7 +299,7 @@ def load_checkpoint(path, dev="cuda"):
     return net.eval(), layout, ck
 
 
-def load_classifier(name, t, heads="full", dev="cuda"):
+def load_classifier(name, t, heads="sample1000", dev="cuda"):
     net, layout, ck = load_checkpoint(RUNS / name / f"{model_key(t, heads)}.pt", dev)
     return net, layout, ck["attr_names"]
 
@@ -342,7 +344,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", required=True, help="run name under results/celeba/classifiers/")
     ap.add_argument("--ts", default="0.2,0.4,0.6,0.8,0.9,1.0")
-    ap.add_argument("--heads", default="full", help="joint outputs per model: full, pairs, none or sample<N>; "
+    ap.add_argument("--heads", default="sample1000", help="joint outputs per model: full, pairs, none or sample<N>; "
                                                     "one value for all models or one per --ts entry")
     ap.add_argument("--data", default="data/celeba/celeba64.npz")
     ap.add_argument("--table", default="results/celeba/independence/label_table.csv.gz")

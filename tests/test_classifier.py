@@ -85,3 +85,14 @@ def test_loss_parts_sum_to_loss():
     parts = loss_parts(logits, attrs, lay)
     assert set(parts) == {"single", "k2", "k3"}
     assert torch.isclose(sum(parts.values()), loss_fn(logits, attrs, lay))
+
+
+def test_augment_shapes_constant_and_flip_rate():
+    from celebaflow.classifier import augment
+    x = torch.full((8, 3, 64, 64), 0.25)
+    assert torch.equal(augment(x), x)                       # flips and edge-replicated shifts keep a constant image
+    ramp = torch.linspace(-1, 1, 64).expand(400, 3, 64, 64).clone()
+    out = augment(ramp)
+    assert out.shape == ramp.shape
+    flipped = (out[:, 0, 32, 0] > out[:, 0, 32, 63]).float().mean().item()
+    assert 0.4 < flipped < 0.6                               # about half the images are mirrored

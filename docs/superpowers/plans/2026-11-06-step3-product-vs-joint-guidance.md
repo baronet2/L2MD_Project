@@ -49,6 +49,17 @@ At w = 1 the product targets p(x)·Πᵢ p(aᵢ|x) and the joint targets p(x|S);
 
 **Calls made by Claude (check these):** reveal-set size m ≤ 4 in (a); the 50/50 mix in (b); 12 groups; 2,000 samples per cell; w grid as listed; 30k fine-tuning steps for (a)/(b) and 10k for each (c) model (equalised per condition, see Task 4); hit-rate threshold 0.5 on every literal.
 
+**Reduced-scale run (user, 2026-11-06: "something that takes 4 GPU hours max").** The full grid measured at about 310 L40S GPU-hours (generation runs at about 770 image-forward-passes/s on an L40S; batching a model's terms into one pass gave no speed-up). The 4 GPU-hour budget covers all remaining step-3 compute (training and evaluation), on B200/H200:
+- **Groups:** 3 rows of `groups.csv` → `groups_small.csv`: `Gray_Hair=1|Receding_Hairline=1` (dependent, k = 2), `Pointy_Nose=1|Smiling=1` (independent, k = 2, the control), `Attractive=0|Big_Lips=0|Wearing_Necktie=1|Young=0` (dependent, k = 4). They were picked by hand from the rule's list, choosing the largest val+test reference sets.
+- **Training:** (a) and (b) 10k steps each; 11 design-(c) models (3 joint, 8 single) at 2k steps each.
+- **Exposure per condition, in examples** (batch 256, 90% conditional):
+  - (b): about 384k per evaluated subset and 144k per single attribute;
+  - (c): about 461k per model condition;
+  - (a): almost no exact reveals of a subset.
+  - Correction to Task 4: the full plan's claim that (c) and (b) single-attribute exposure are about equal was wrong. (b) gave about 680 steps' worth per single attribute, against 9k for (c).
+- **Evaluation:** samples per cell and the w grid are set from a measured B200 throughput (jobs `speed_eager` / `speed_compiled`) so that evaluation fits the remaining budget; the values used are recorded in each `args_*.json`.
+- **Stage-1 FID:** 5k samples at 100k and 200k steps only.
+
 ## Open questions for the user (block Task 1)
 
 1. **Stage-1 checkpoint:** ask Ethan for his 200k-step unconditional `runs/celeba/uncond/ckpt.pt`, or retrain? Retraining measured at 0.18 s/step without `--compile` (smoke job 22036821), about 10 h on one GPU.

@@ -90,20 +90,24 @@ def evaluate_cell(imgs, literals, judge, features, ref_feats, min_fid=2000):
             "n_samples": len(imgs)}
 
 
-def load_design(design, step3_dir, stage1):
+def load_design(design, step3_dir, stage1, compile=False):
     """(models for guidance_terms, base for velocity). separate_sym is design (c) with the c-sym base."""
+    def load(path):
+        model = load_ema(path)[0]
+        return torch.compile(model) if compile else model
+
     d = Path(step3_dir)
     if design in ("natural", "balanced"):
-        return {"cond": load_ema(d / design / "ckpt.pt")[0]}, None
+        return {"cond": load(d / design / "ckpt.pt")}, None
     models = {"joint": {}, "single": {}}
     for run in sorted((d / "separate").glob("*/ckpt.pt")):
         attrs = tuple(int(a) for a in run.parent.name.split("-"))
-        model = load_ema(run)[0]
+        model = load(run)
         if len(attrs) == 1:
             models["single"][attrs[0]] = model
         else:
             models["joint"][attrs] = model
-    return models, (load_ema(stage1)[0] if design == "separate" else None)
+    return models, (load(stage1) if design == "separate" else None)
 
 
 def group_models(models, subset):
@@ -126,6 +130,7 @@ def main():
     p.add_argument("--step3_dir", default="results/celeba/step3")
     p.add_argument("--stage1", default="results/celeba/flow/uncond/ckpt.pt")
     p.add_argument("--out", default="results/celeba/step3/eval")
+    p.add_argument("--compile", action="store_true")
     args = p.parse_args()
 
     out = Path(args.out) / args.design
@@ -136,7 +141,7 @@ def main():
         groups = groups.iloc[[int(i) for i in args.group_ids.split(",")]]
     ws, grid_ws = [float(w) for w in args.ws.split(",")], [float(w) for w in args.grid_ws.split(",")]
 
-    models, base = load_design(args.design, args.step3_dir, args.stage1)
+    models, base = load_design(args.design, args.step3_dir, args.stage1, args.compile)
     net, layout, _ = load_classifier(args.judge, 1.0)
     judge = lambda imgs: predict(net, layout, imgs).cpu()
     inc = Inception()

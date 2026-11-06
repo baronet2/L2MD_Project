@@ -1,0 +1,4 @@
+name,k,subset,cell,kind,n,n_valtest,log_lift,gap_real,gap_control
+Gray_Hair=1|Receding_Hairline=1,2,17-28,3,dependent,2848,631,1.6399920650932378,0.27205464,0.00054499315
+Pointy_Nose=1|Smiling=1,2,27-31,3,independent,22847,6188,0.060189638639576604,0.015915204,0.017358856
+Attractive=0|Big_Lips=0|Wearing_Necktie=1|Young=0,4,2-6-38-39,4,dependent,6049,1530,1.8299287958403858,0.13550478,0.018994218

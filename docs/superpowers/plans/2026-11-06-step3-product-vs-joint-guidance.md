@@ -29,6 +29,9 @@ At w = 1 the product targets p(x)·Πᵢ p(aᵢ|x) and the joint targets p(x|S);
 - **(c) separate models:** for each evaluated attribute subset T, a joint model J_T conditioned only on T's literals (or unknown). For each attribute a in their union, a single model P_a conditioned only on a (or unknown). Every model gets the same number of fine-tuning steps from the stage-1 checkpoint, so each condition gets equal training. Product: v_u + Σᵢ w·(P_aᵢ(aᵢ) − P_aᵢ(∅)); joint: v_u + w·(J_T(S) − J_T(∅)), each difference taken within one model. v_u is the stage-1 model in (c), and the conditional model's own unconditional output in (a) and (b).
 - In every design exactly 10% of examples are fully unconditional (CFG dropout), so the unconditional field gets the same training in (a), (b) and each (c) model. That is why (a) draws m from {1,…,4}, not {0,…,4}.
 - (c) is still classifier-free guidance: each model learns a conditional and an unconditional field (from the dropout), and guidance uses their difference within one model.
+- In (c) the product combines k + 1 separately trained networks (the k single-attribute models and the base v_u), while the joint combines 2. Their unconditional fields won't agree exactly, and that mismatch is a cost specific to (c). Two additions measure it (user, 2026-11-06):
+  - **diagnostic:** along the w = 1 trajectories, ‖P_a(∅) − v_u‖ for each single model and ‖J_T(∅) − v_u‖, relative to the size of the guidance terms ‖P_a(a) − P_a(∅)‖ and ‖J_T(S) − J_T(∅)‖;
+  - **symmetric-base variant (c-sym):** v_u = mean of the unconditional outputs of the models used by that method (P_aᵢ(∅) for the product, J_T(∅) for the joint), instead of the stage-1 model. It is evaluated on the full w grid like the other designs.
 
 **Groups.** About 12 groups, at least 3 of each size 2/3/4, picked after steps 1–2 by a fixed rule (Task 2): ≥1,000 train images and ≥300 val+test images per group; half strongly dependent (top step-1 |log lift| and step-2 gap above the control), half near-independent (|log lift| < 0.1, gap within the control). The rule and the list are committed before any generation.
 
@@ -103,14 +106,14 @@ At w = 1 the product targets p(x)·Πᵢ p(aᵢ|x) and the joint targets p(x|S);
 
 ### Task 5: Sampler for product / joint / single (`celebaflow/step3_sample.py`)
 
-**Interfaces:** `velocity(design, models, group, method, w) -> vfn` covering all three designs and three methods; `fixed_noise(n, seed=0) -> Tensor`.
+**Interfaces:** `velocity(design, models, group, method, w, base="stage1") -> vfn` covering designs (a), (b), (c) and methods product/joint/single; for (c), `base="stage1"` or `base="own"` (c-sym: mean of the unconditional outputs of the models that method uses); `fixed_noise(n, seed=0) -> Tensor`.
 
-- [ ] Tests (stub models returning known constant fields): product = v_u + Σ w(v_i − v_u) with each difference inside one model in (c); joint and single likewise; w = 0 gives v_u; identical noise for identical seeds.
+- [ ] Tests (stub models returning known constant fields): product = v_u + Σ w(v_i − v_u) with each difference inside one model in (c); joint and single likewise; w = 0 gives v_u; identical noise for identical seeds. For c-sym: the base equals the mean of the stub models' unconditional fields.
 - [ ] Implement; commit.
 
 ### Task 6: Evaluation (`celebaflow/step3_eval.py`)
 
-**Interfaces:** `evaluate_cell(...) -> dict(hit_rate, kid, fid|None, n_samples)`; CLI loops over designs × methods × groups × w and writes `results/celeba/step3/cells.csv` plus 64-image grids per (design, group, w ∈ {1,3,8}); `velocity_gap(...)` for the w=1 trajectory comparison → `velocity_gap.csv`.
+**Interfaces:** `evaluate_cell(...) -> dict(hit_rate, kid, fid|None, n_samples)`; CLI loops over designs × methods × groups × w and writes `results/celeba/step3/cells.csv` plus 64-image grids per (design, group, w ∈ {1,3,8}); `velocity_gap(...)` for the w=1 trajectory comparison → `velocity_gap.csv`. `uncond_mismatch(...)` for (c) → `uncond_mismatch.csv`: per group, t and model, ‖P_a(∅) − v_u‖ and ‖J_T(∅) − v_u‖ relative to the guidance-term norms along the w = 1 trajectories. c-sym is evaluated as a fourth design on the full grid.
 
 - [ ] Tests: hit rate on stub classifier probabilities; real-image reference set = val+test images having S; the CSV has one row per cell.
 - [ ] Smoke: one group × one design × w ∈ {1, 20}, 200 samples, to time generation and size the full job.
@@ -125,6 +128,7 @@ At w = 1 the product targets p(x)·Πᵢ p(aᵢ|x) and the joint targets p(x|S);
 | `fig3_w_vs_hit.png` | w vs hit rate, product and joint, per group and design |
 | `fig4_grids/<design>_<group>.png` | sample grids: real / each single attribute / product / joint at w ∈ {1, 3, 8}, same noise per column |
 | `fig5_velocity_gap.png` | ‖v_product − v_joint‖ / ‖v_joint − v_u‖ vs t at w = 1, with step 2's classifier estimate overlaid |
+| `fig7_uncond_mismatch.png` | design (c): unconditional-field mismatch between models vs t, relative to the guidance terms; and c vs c-sym hit-rate-vs-KID curves |
 | `fig6_design_summary.png` | per group, how the product-joint difference changes from (a) to (b) to (c) at matched w |
 
 - [ ] Load the `dataviz` skill; tests that each function writes a PNG from a small synthetic table; generate; print every plotted number; README section; `reviewing-work`.

@@ -136,6 +136,32 @@ def plot_score_error_vs_t(err, out):
     _save(fig, out)
 
 
+def plot_classifier_performance(acc, out):
+    """Validation performance of the per-t classifiers (val_accuracy.json written by classifier --accuracy)."""
+    rows = sorted((float(key[1:4]), m) for key, m in acc.items())
+    ts = [t for t, _ in rows]
+    fig, (left, right) = plt.subplots(1, 2, figsize=(8.4, 4.0))
+    left.plot(ts, [100 * m["single_acc"] for _, m in rows], color=BLUE, lw=2, marker="o", ms=5, label="accuracy")
+    left.plot(ts, [100 * m["single_balanced_acc"] for _, m in rows], color=ORANGE, lw=2, marker="o", ms=5,
+              label="balanced accuracy")
+    left.axhline(100 * rows[0][1]["single_majority_acc"], color=BLUE, lw=1, ls=":", label="always majority (accuracy)")
+    left.axhline(50, color=ORANGE, lw=1, ls=":", label="always majority (balanced)")
+    left.set_title("single outputs, mean over 40 attributes")
+    left.set_ylabel("validation %")
+    left.legend(fontsize=7, ncol=2, loc="upper left", bbox_to_anchor=(0, -0.2))
+    for k in (2, 3, 4):
+        right.plot(ts, [100 * m[f"k{k}"]["joint_acc"] for _, m in rows], color=K_COLORS[k], lw=2, marker="o", ms=5,
+                   label=f"{k} attributes, joint head")
+        right.plot(ts, [100 * m[f"k{k}"]["product_acc"] for _, m in rows], color=K_COLORS[k], lw=1.5, ls="--",
+                   label=f"{k} attributes, product")
+        right.axhline(100 * rows[0][1][f"k{k}"]["majority_acc"], color=K_COLORS[k], lw=1, ls=":")
+    right.set_title("exact pattern correct  (dotted: most common pattern)")
+    right.legend(fontsize=7, ncol=2, loc="upper left", bbox_to_anchor=(0, -0.2))
+    for ax in (left, right):
+        ax.set_xlabel("t  (0 = noise, 1 = image)")
+    _save(fig, out)
+
+
 def plot_noise_levels(imgs_uint8, ts, x0, out):
     """What each classifier sees: the same images at each noise level t."""
     x1 = imgs_uint8.float() / 127.5 - 1
@@ -158,9 +184,19 @@ def main():
     ap.add_argument("--real", default="celeba")
     ap.add_argument("--control", default="ci")
     ap.add_argument("--out", default="figures/celeba/independence")
+    ap.add_argument("--performance_only", action="store_true", help="only the classifier-performance figure")
     args = ap.parse_args()
     res, out = Path(args.results), Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+
+    acc = json.load(open(Path("results/celeba/classifiers") / args.real / "val_accuracy.json"))
+    plot_classifier_performance(acc, out / "fig7_classifier_performance.png")
+    for key, m in sorted(acc.items()):
+        print(f"{key}: step {m['step']}  acc {100 * m['single_acc']:.2f}  balanced {100 * m['single_balanced_acc']:.2f}  "
+              + "  ".join(f"k{k} joint {100 * m[f'k{k}']['joint_acc']:.2f} product {100 * m[f'k{k}']['product_acc']:.2f}"
+                          for k in (2, 3, 4)))
+    if args.performance_only:
+        return
 
     from flowtoy.gaussian_composition import naive_final_variance
     sim = pd.DataFrame({"w": [1, 2, 4, 8], "simulated": [naive_final_variance(1.0, w) for w in (1, 2, 4, 8)]})

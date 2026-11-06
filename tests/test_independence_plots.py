@@ -66,3 +66,11 @@ def test_noise_levels(tmp_path):
     imgs = torch.randint(0, 256, (4, 3, 64, 64), dtype=torch.uint8)
     P.plot_noise_levels(imgs, TS, torch.randn(4, 3, 64, 64), tmp_path / "f.png")
     assert written(tmp_path / "f.png")
+
+
+def test_classifier_performance(tmp_path):
+    k = {"joint_acc": 0.7, "product_acc": 0.69, "majority_acc": 0.5}
+    acc = {f"t{t:.1f}_sample1000": {"step": 100, "single_acc": 0.8 + 0.1 * t, "single_balanced_acc": 0.6 + 0.2 * t,
+                                    "single_majority_acc": 0.8, "k2": k, "k3": k, "k4": k} for t in TS}
+    P.plot_classifier_performance(acc, tmp_path / "f.png")
+    assert written(tmp_path / "f.png")

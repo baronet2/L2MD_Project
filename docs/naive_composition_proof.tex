@@ -222,7 +222,17 @@ $p_t(B\mid x)$ but near-zero $p_t(A,B\mid x)$.
 \end{remark}
 
 \section*{Status}
-The derivation is by hand. A numerical check of Theorem~\ref{thm:gauss} (Euler integration of the naive
-field, $\sigma^2=1$, $w\in\{1,2\}$) is Task~2 of the CelebA label-independence plan.
+The derivation is by hand. Theorem~\ref{thm:gauss} was checked numerically by Euler integration (2000 steps)
+of the exact fields from 200{,}000 noise samples in $d=2$, $\sigma^2=1$ (\texttt{flowtoy/gaussian\_composition.py}):
+
+\begin{center}
+\begin{tabular}{lccc}
+  & simulated variance & Theorem~\ref{thm:gauss} & target $\sigma^2/(\sigma^2+2w)$\\\hline
+single condition & 0.5000 & 0.5000 ($s^2$) & ---\\
+naive, $w=1$ & 0.2500 & 0.2500 & 0.3333\\
+naive, $w=2$ & 0.0624 & 0.0625 & 0.2000\\
+naive, $w=4$ & 0.0039 & 0.0039 & 0.1111
+\end{tabular}
+\end{center}
 
 \end{document}

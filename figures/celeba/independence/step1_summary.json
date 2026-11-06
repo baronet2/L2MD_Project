@@ -1,0 +1,342 @@
+{
+ "split": "train",
+ "n_images": 162770,
+ "min_count": 100,
+ "max_k": 4,
+ "k2": {
+  "n_groups": 3067,
+  "abs_log_lift_q50_q90_q99": [
+   0.0698,
+   0.6508,
+   2.1459
+  ],
+  "frac_beyond_2se": 0.894,
+  "frac_beyond_log2": 0.0916,
+  "top": [
+   {
+    "name": "Male=0|No_Beard=0",
+    "n": 117,
+    "log_lift": -4.897
+   },
+   {
+    "name": "Heavy_Makeup=1|Male=1",
+    "n": 203,
+    "log_lift": -4.862
+   },
+   {
+    "name": "No_Beard=1|Sideburns=1",
+    "n": 100,
+    "log_lift": -4.336
+   },
+   {
+    "name": "Male=1|Wearing_Lipstick=1",
+    "n": 444,
+    "log_lift": -4.279
+   },
+   {
+    "name": "Goatee=1|No_Beard=1",
+    "n": 196,
+    "log_lift": -3.784
+   },
+   {
+    "name": "Mustache=1|No_Beard=1",
+    "n": 200,
+    "log_lift": -3.322
+   },
+   {
+    "name": "Heavy_Makeup=1|Wearing_Lipstick=0",
+    "n": 1483,
+    "log_lift": -3.108
+   },
+   {
+    "name": "Wearing_Earrings=1|Wearing_Necktie=1",
+    "n": 108,
+    "log_lift": -3.022
+   },
+   {
+    "name": "Male=1|Rosy_Cheeks=1",
+    "n": 216,
+    "log_lift": -3.017
+   },
+   {
+    "name": "5_o_Clock_Shadow=1|Wearing_Earrings=1",
+    "n": 174,
+    "log_lift": -2.97
+   },
+   {
+    "name": "Rosy_Cheeks=1|Wearing_Lipstick=0",
+    "n": 287,
+    "log_lift": -2.968
+   },
+   {
+    "name": "Arched_Eyebrows=1|Eyeglasses=1",
+    "n": 163,
+    "log_lift": -2.843
+   },
+   {
+    "name": "Attractive=1|Gray_Hair=1",
+    "n": 213,
+    "log_lift": -2.811
+   },
+   {
+    "name": "Gray_Hair=1|Young=1",
+    "n": 331,
+    "log_lift": -2.787
+   },
+   {
+    "name": "Attractive=1|Bald=1",
+    "n": 120,
+    "log_lift": -2.766
+   },
+   {
+    "name": "Eyeglasses=1|Heavy_Makeup=1",
+    "n": 258,
+    "log_lift": -2.752
+   },
+   {
+    "name": "Attractive=1|Chubby=1",
+    "n": 312,
+    "log_lift": -2.738
+   },
+   {
+    "name": "Blond_Hair=1|No_Beard=0",
+    "n": 307,
+    "log_lift": -2.573
+   },
+   {
+    "name": "Male=1|Wearing_Earrings=1",
+    "n": 1059,
+    "log_lift": -2.487
+   },
+   {
+    "name": "Attractive=1|Double_Chin=1",
+    "n": 326,
+    "log_lift": -2.479
+   }
+  ]
+ },
+ "k3": {
+  "n_groups": 72819,
+  "abs_log_lift_q50_q90_q99": [
+   0.2102,
+   1.1359,
+   2.6686
+  ],
+  "frac_beyond_2se": 0.9406,
+  "frac_beyond_log2": 0.1997,
+  "top": [
+   {
+    "name": "Bushy_Eyebrows=0|Heavy_Makeup=1|Male=1",
+    "n": 122,
+    "log_lift": -5.216
+   },
+   {
+    "name": "Bangs=0|Heavy_Makeup=1|Male=1",
+    "n": 125,
+    "log_lift": -5.182
+   },
+   {
+    "name": "Heavy_Makeup=1|Male=1|Straight_Hair=0",
+    "n": 131,
+    "log_lift": -5.066
+   },
+   {
+    "name": "Heavy_Makeup=1|Male=1|Oval_Face=0",
+    "n": 123,
+    "log_lift": -5.03
+   },
+   {
+    "name": "Heavy_Makeup=1|Male=1|Pale_Skin=0",
+    "n": 166,
+    "log_lift": -5.019
+   },
+   {
+    "name": "Male=0|No_Beard=0|Wearing_Hat=0",
+    "n": 105,
+    "log_lift": -4.955
+   },
+   {
+    "name": "Goatee=0|Male=0|No_Beard=0",
+    "n": 104,
+    "log_lift": -4.95
+   },
+   {
+    "name": "Male=0|No_Beard=0|Pale_Skin=0",
+    "n": 107,
+    "log_lift": -4.943
+   },
+   {
+    "name": "Eyeglasses=0|Male=0|No_Beard=0",
+    "n": 109,
+    "log_lift": -4.901
+   },
+   {
+    "name": "Chubby=0|Male=0|No_Beard=0",
+    "n": 110,
+    "log_lift": -4.9
+   },
+   {
+    "name": "Bushy_Eyebrows=0|Male=0|No_Beard=0",
+    "n": 100,
+    "log_lift": -4.899
+   },
+   {
+    "name": "Male=0|No_Beard=0|Sideburns=0",
+    "n": 111,
+    "log_lift": -4.892
+   },
+   {
+    "name": "Male=0|No_Beard=0|Rosy_Cheeks=0",
+    "n": 111,
+    "log_lift": -4.883
+   },
+   {
+    "name": "Gray_Hair=0|Male=0|No_Beard=0",
+    "n": 114,
+    "log_lift": -4.88
+   },
+   {
+    "name": "Male=0|No_Beard=0|Wearing_Necklace=0",
+    "n": 105,
+    "log_lift": -4.876
+   },
+   {
+    "name": "Double_Chin=0|Male=0|No_Beard=0",
+    "n": 114,
+    "log_lift": -4.876
+   },
+   {
+    "name": "Bald=0|Male=0|No_Beard=0",
+    "n": 117,
+    "log_lift": -4.874
+   },
+   {
+    "name": "5_o_Clock_Shadow=0|Male=0|No_Beard=0",
+    "n": 107,
+    "log_lift": -4.868
+   },
+   {
+    "name": "Male=0|Mustache=0|No_Beard=0",
+    "n": 116,
+    "log_lift": -4.864
+   },
+   {
+    "name": "Blond_Hair=0|Male=0|No_Beard=0",
+    "n": 103,
+    "log_lift": -4.863
+   }
+  ]
+ },
+ "k4": {
+  "n_groups": 1184659,
+  "abs_log_lift_q50_q90_q99": [
+   0.35,
+   1.4098,
+   2.9089
+  ],
+  "frac_beyond_2se": 0.9455,
+  "frac_beyond_log2": 0.2868,
+  "top": [
+   {
+    "name": "Bald=1|Chubby=1|Double_Chin=1|Gray_Hair=1",
+    "n": 310,
+    "log_lift": 6.599
+   },
+   {
+    "name": "Bald=1|Chubby=1|Double_Chin=1|Wearing_Necktie=1",
+    "n": 454,
+    "log_lift": 6.436
+   },
+   {
+    "name": "Goatee=1|Mustache=1|No_Beard=0|Sideburns=1",
+    "n": 2273,
+    "log_lift": 6.359
+   },
+   {
+    "name": "Bald=1|Double_Chin=1|Gray_Hair=1|Wearing_Necktie=1",
+    "n": 289,
+    "log_lift": 6.293
+   },
+   {
+    "name": "Chubby=1|Double_Chin=1|Gray_Hair=1|Wearing_Necktie=1",
+    "n": 711,
+    "log_lift": 6.265
+   },
+   {
+    "name": "Bald=1|Double_Chin=1|Gray_Hair=1|Receding_Hairline=1",
+    "n": 308,
+    "log_lift": 6.264
+   },
+   {
+    "name": "Chubby=1|Double_Chin=1|Gray_Hair=1|Receding_Hairline=1",
+    "n": 715,
+    "log_lift": 6.179
+   },
+   {
+    "name": "Bald=1|Chubby=1|Double_Chin=1|Receding_Hairline=1",
+    "n": 370,
+    "log_lift": 6.139
+   },
+   {
+    "name": "Bald=1|Chubby=1|Gray_Hair=1|Wearing_Necktie=1",
+    "n": 279,
+    "log_lift": 6.042
+   },
+   {
+    "name": "Bald=1|Chubby=1|Gray_Hair=1|Receding_Hairline=1",
+    "n": 300,
+    "log_lift": 6.023
+   },
+   {
+    "name": "Bald=1|Chubby=1|Double_Chin=1|Eyeglasses=1",
+    "n": 265,
+    "log_lift": 6.02
+   },
+   {
+    "name": "Bald=1|Chubby=1|Double_Chin=1|Mustache=1",
+    "n": 166,
+    "log_lift": 6.012
+   },
+   {
+    "name": "Bald=1|Gray_Hair=1|Receding_Hairline=1|Wearing_Necktie=1",
+    "n": 367,
+    "log_lift": 5.988
+   },
+   {
+    "name": "Bald=1|Chubby=1|Double_Chin=1|Young=0",
+    "n": 840,
+    "log_lift": 5.944
+   },
+   {
+    "name": "Chubby=1|Goatee=1|Mustache=1|Sideburns=1",
+    "n": 513,
+    "log_lift": 5.926
+   },
+   {
+    "name": "Bald=1|Big_Nose=1|Chubby=1|Double_Chin=1",
+    "n": 855,
+    "log_lift": 5.898
+   },
+   {
+    "name": "Double_Chin=1|Gray_Hair=1|Receding_Hairline=1|Wearing_Necktie=1",
+    "n": 660,
+    "log_lift": 5.863
+   },
+   {
+    "name": "Chubby=1|Double_Chin=1|Goatee=1|Mustache=1",
+    "n": 367,
+    "log_lift": 5.782
+   },
+   {
+    "name": "Chubby=1|Double_Chin=1|Gray_Hair=1|Young=0",
+    "n": 1321,
+    "log_lift": 5.778
+   },
+   {
+    "name": "Chubby=1|Double_Chin=1|Eyeglasses=1|Gray_Hair=1",
+    "n": 383,
+    "log_lift": 5.769
+   }
+  ]
+ }
+}

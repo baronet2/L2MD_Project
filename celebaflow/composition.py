@@ -154,7 +154,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--classifier", default="runs/celeba/classifier.pt")
+    ap.add_argument("--classifier", default="celeba", help="classifier run name; its t=1 model is the judge")
     ap.add_argument("--data", default="data/celeba/celeba64.npz")
     ap.add_argument("--n", type=int, default=5000)
     ap.add_argument("--n_steps", type=int, default=100)
@@ -166,14 +166,14 @@ def main():
     model, ck = load_ema(args.ckpt)
     pair = ck["args"]["pair"]
     names = pair_names(pair)
-    clf, attr_names = load_classifier(args.classifier)
+    clf, clf_layout, attr_names = load_classifier(args.classifier, 1.0)
     tests = label_tests(pair, attr_names)
     inc = Inception()
 
     ds = CelebA64(args.data, "all")
     real_ab = ds.images[ds.pair_labels(pair).all(1) & ds.pair_agrees(pair)]  # clean A&B (CelebA + classifier agree)
     f_real = inc.features(real_ab)
-    real_cats = categorize(predict(clf, real_ab), tests)
+    real_cats = categorize(predict(clf, clf_layout, real_ab), tests)
     print(f"real {names} images: {len(real_ab)}  classifier on them: {real_cats}", flush=True)
 
     g = torch.Generator(device="cuda").manual_seed(0)
@@ -183,7 +183,7 @@ def main():
     for name, vfn in methods.items():
         x = to_uint8(generate(vfn, x0, n_steps=args.n_steps))
         samples[name] = x
-        results[name] = {"categories": categorize(predict(clf, x), tests),
+        results[name] = {"categories": categorize(predict(clf, clf_layout, x), tests),
                          "kid_vs_real_AB": kid(inc.features(x), f_real)}
         r = results[name]
         print(f"{name:24s} " + " ".join(f"{k} {v:.3f}" for k, v in r["categories"].items())
@@ -198,7 +198,7 @@ def main():
     traj_cats, traj_imgs = {}, {}
     for m in traj_methods:
         xs = predicted_x1_over_time(methods[m], x0[:args.n_traj], args.n_steps, ts)
-        traj_cats[m] = {t: categorize(predict(clf, to_uint8(x)), tests) for t, x in xs.items()}
+        traj_cats[m] = {t: categorize(predict(clf, clf_layout, to_uint8(x)), tests) for t, x in xs.items()}
         traj_imgs[m] = {t: to_uint8(x[:8]) for t, x in xs.items()}
     fig_over_time(traj_cats, traj_imgs, names, out / "fig3_x1hat_over_time.png")
 

@@ -87,7 +87,7 @@ def plot_gap_vs_t(real, control, out, min_n_test=30):
         ax.set_title(f"groups of {k}")
         ax.set_xlabel("t  (0 = noise, 1 = image)")
     axes[0].set_ylabel("|gap| per image, nats")
-    axes[-1].legend(fontsize=7)
+    axes[1].legend(fontsize=8, ncol=2, loc="upper center", bbox_to_anchor=(0.5, -0.22))
     _save(fig, out)
 
 
@@ -108,7 +108,7 @@ def plot_joint_wins_vs_t(real, control, out):
         ax.set_xlabel("t  (0 = noise, 1 = image)")
         ax.set_ylim(0, 1)
     axes[0].set_ylabel("fraction of subsets")
-    axes[-1].legend(fontsize=7)
+    axes[1].legend(fontsize=8, ncol=2, loc="upper center", bbox_to_anchor=(0.5, -0.22))
     _save(fig, out)
 
 

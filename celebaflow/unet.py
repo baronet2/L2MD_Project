@@ -120,3 +120,12 @@ class UNet(nn.Module):
         for layer in blk:
             h = layer(h, emb) if isinstance(layer, ResBlock) else layer(h)
         return h
+
+
+def load_ema(path, dev="cuda"):
+    """The EMA weights of a training checkpoint, as an eval-mode UNet, plus the checkpoint dict."""
+    ck = torch.load(path, map_location=dev)
+    a = ck["args"]
+    model = UNet(2 if a.get("pair") else 0, ch=a["ch"], dropout=a["dropout"]).to(dev)
+    model.load_state_dict(ck["ema"])
+    return model.eval(), ck

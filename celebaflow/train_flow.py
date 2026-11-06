@@ -1,9 +1,10 @@
 """Flow-matching training on CelebA 64x64.
 
 Stage 1 (unconditional, no labels):
-    python -m celebaflow.train --out runs/celeba/uncond
-Stage 2 (fine-tune with a label pair, flowtoy-style partial label observation):
-    python -m celebaflow.train --pair blond_male --init runs/celeba/uncond/ckpt.pt --out runs/celeba/blond_male
+    python -m celebaflow.train_flow --out runs/celeba/uncond --compile
+Stage 2 (fine-tune with a label pair, flowtoy-style partial label observation; STAGE2_DEFAULTS apply):
+    python -m celebaflow.train_flow --pair blond_male --clean --compile --init runs/celeba/uncond/ckpt.pt \
+        --out runs/celeba/blond_male_pj0.1 --p_joint 0.1
 
 Stage 2 labels are fixed per image (a fixed, partially labelled dataset): an image with both labels
 shows both with prob p_joint, otherwise one at random. For classifier-free guidance, each shown label
@@ -19,9 +20,12 @@ from pathlib import Path
 import torch
 import torchvision.utils as vutils
 
-from celebaflow.data import CelebA64, observed_labels, subsample_joint, to_float
-from celebaflow.model import UNet
-from celebaflow.sample import generate
+from celebaflow.data import CelebA64, observed_labels, to_float
+from celebaflow.sample import generate, model_velocity
+from celebaflow.unet import UNet
+
+STAGE1_DEFAULTS = {"steps": 200000, "lr": 2e-4, "ema": 0.9999, "sample_every": 10000}
+STAGE2_DEFAULTS = {"steps": 20000, "lr": 1e-4, "ema": 0.999, "sample_every": 5000}
 
 
 def ema_update(ema, model, decay):
@@ -31,12 +35,11 @@ def ema_update(ema, model, decay):
 
 
 def build_labels(ds, args):
-    """Returns (index of training images, fixed observed labels for them, summary dict)."""
+    """Returns (index of kept training images, their true pair labels, their fixed observed labels,
+    per-image batch sampling weights, summary dict)."""
     g = torch.Generator().manual_seed(args.seed)
     full = ds.pair_labels(args.pair)
-    keep = subsample_joint(full, args.keep_joint, g)
-    if args.clean:
-        keep &= ds.pair_agrees(args.pair)
+    keep = ds.pair_agrees(args.pair) if args.clean else torch.ones(len(full), dtype=torch.bool)
     full = full[keep]
     obs = observed_labels(full, args.p_joint, g)
     both = full.all(1)
@@ -62,7 +65,6 @@ def main():
     ap.add_argument("--pair", default=None, help="stage 2 label pair; omit for stage 1")
     ap.add_argument("--init", default=None, help="stage-1 checkpoint to fine-tune from")
     ap.add_argument("--p_joint", type=float, default=0.1)
-    ap.add_argument("--keep_joint", type=float, default=1.0, help="fraction of A&B images kept")
     ap.add_argument("--group_frac", default=None,
                     help="batch fractions of AB,A-only,B-only,neither images, e.g. 0.1,0.3,0.3,0.3 (default: as in the data)")
     ap.add_argument("--resample_obs", action="store_true",
@@ -70,20 +72,23 @@ def main():
     ap.add_argument("--clean", action="store_true", help="drop images where classifier and CelebA disagree on the pair")
     ap.add_argument("--p_drop_label", type=float, default=0.3)
     ap.add_argument("--p_drop_all", type=float, default=0.1)
-    ap.add_argument("--steps", type=int, default=200000)
+    ap.add_argument("--steps", type=int, help="default: STAGE1/STAGE2_DEFAULTS")
     ap.add_argument("--batch", type=int, default=256)
-    ap.add_argument("--lr", type=float, default=2e-4)
+    ap.add_argument("--lr", type=float, help="default: STAGE1/STAGE2_DEFAULTS")
     ap.add_argument("--warmup", type=int, default=2000)
-    ap.add_argument("--ema", type=float, default=0.9999)
+    ap.add_argument("--ema", type=float, help="default: STAGE1/STAGE2_DEFAULTS")
     ap.add_argument("--ch", type=int, default=128)
     ap.add_argument("--dropout", type=float, default=0.1)
     ap.add_argument("--compile", action="store_true")
     ap.add_argument("--log_every", type=int, default=200)
-    ap.add_argument("--sample_every", type=int, default=10000)
+    ap.add_argument("--sample_every", type=int, help="default: STAGE1/STAGE2_DEFAULTS")
     ap.add_argument("--ckpt_every", type=int, default=5000)
     ap.add_argument("--snapshot_every", type=int, default=0, help="also keep EMA-only snapshots (for FID)")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
+    for k, v in (STAGE2_DEFAULTS if args.pair else STAGE1_DEFAULTS).items():
+        if getattr(args, k) is None:
+            setattr(args, k, v)
 
     out = Path(args.out)
     (out / "samples").mkdir(parents=True, exist_ok=True)
@@ -169,7 +174,7 @@ def main():
             print(f"step {step:7d}  loss {rec['loss']:.4f}  gnorm {rec['gnorm']:.3f}  {el / 60:.1f} min", flush=True)
             running, n_run = 0.0, 0
         if step % args.sample_every == 0 or step == args.steps:
-            x = generate(ema, x0_fixed, y_fixed, n_steps=100)
+            x = generate(model_velocity(ema, y_fixed), x0_fixed, n_steps=100)
             vutils.save_image((x + 1) / 2, out / "samples" / f"step{step:07d}.png", nrow=16)
         if step % args.ckpt_every == 0 or step == args.steps:
             torch.save({"model": model.state_dict(), "ema": ema.state_dict(), "opt": opt.state_dict(),

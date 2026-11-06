@@ -1,6 +1,6 @@
 """Stage-2 comparisons for one label pair: naive CFG composition vs direct joint conditioning.
 
-    python -m celebaflow.experiments --ckpt runs/celeba/blond_male/ckpt.pt --out figures/celeba/blond_male
+    python -m celebaflow.composition --ckpt runs/celeba/blond_male/ckpt.pt --out figures/celeba/blond_male
 
 Every method starts from the same noise x0. Samples are judged by the attribute classifier
 (the analogue of flowtoy's "which blob did it land on"), and realism is measured by KID against
@@ -17,9 +17,10 @@ import torch
 import torchvision.utils as vutils
 
 from celebaflow.classifier import load_classifier, predict
-from celebaflow.data import LABEL_NAMES, PAIRS, CelebA64, to_uint8
-from celebaflow.fid import Inception, load_ema
+from celebaflow.data import PAIRS, CelebA64, pair_names, to_uint8
+from celebaflow.fid import Inception, kid
 from celebaflow.sample import compose, generate, model_velocity
+from celebaflow.unet import load_ema
 
 WEIGHTS = (1.0, 2.0, 4.0)
 CAT_COLORS = {"A & B": "#1baf7a", "A only": "#2a78d6", "B only": "#eb6834", "neither": "#a3a29c"}
@@ -46,7 +47,7 @@ def build_methods(model, dev="cuda"):
 def label_tests(pair, attr_names):
     """Functions mapping classifier probabilities (N, 40) -> bool for labels A and B."""
     tests = []
-    for attr, val in PAIRS[pair]:
+    for _, attr, val in PAIRS[pair]:
         k = attr_names.index(attr)
         tests.append((lambda p, k=k, val=val: (p[:, k] > 0.5) == val))
     return tests
@@ -56,18 +57,6 @@ def categorize(probs, tests):
     a, b = tests[0](probs), tests[1](probs)
     return {"A & B": (a & b).float().mean().item(), "A only": (a & ~b).float().mean().item(),
             "B only": (~a & b).float().mean().item(), "neither": (~a & ~b).float().mean().item()}
-
-
-def kid(f1, f2, n_sub=50, sub=1000, seed=0):
-    """Kernel Inception Distance (polynomial kernel, unbiased MMD^2), mean over random subsets."""
-    rng = np.random.default_rng(seed)
-    d, m = f1.shape[1], min(sub, len(f1), len(f2))
-    vals = []
-    for _ in range(n_sub):
-        x, y = f1[rng.choice(len(f1), m, False)], f2[rng.choice(len(f2), m, False)]
-        kxx, kyy, kxy = [(a @ b.T / d + 1) ** 3 for a, b in [(x, x), (y, y), (x, y)]]
-        vals.append((kxx.sum() - np.trace(kxx) + kyy.sum() - np.trace(kyy)) / (m * (m - 1)) - 2 * kxy.mean())
-    return float(np.mean(vals))
 
 
 def predicted_x1_over_time(vfn, x0, n_steps, ts):
@@ -176,7 +165,7 @@ def main():
 
     model, ck = load_ema(args.ckpt)
     pair = ck["args"]["pair"]
-    names = LABEL_NAMES[pair]
+    names = pair_names(pair)
     clf, attr_names = load_classifier(args.classifier)
     tests = label_tests(pair, attr_names)
     inc = Inception()
@@ -192,7 +181,7 @@ def main():
     methods = build_methods(model)
     samples, results = {}, {}
     for name, vfn in methods.items():
-        x = to_uint8(generate(model, x0, vfn=vfn, n_steps=args.n_steps))
+        x = to_uint8(generate(vfn, x0, n_steps=args.n_steps))
         samples[name] = x
         results[name] = {"categories": categorize(predict(clf, x), tests),
                          "kid_vs_real_AB": kid(inc.features(x), f_real)}
@@ -214,7 +203,7 @@ def main():
     fig_over_time(traj_cats, traj_imgs, names, out / "fig3_x1hat_over_time.png")
 
     for name, x in samples.items():
-        fn = name.replace(" ", "_").replace("=", "").replace("(", "").replace(")", "").replace("{", "").replace("}", "").replace(",", "")
+        fn = re.sub(r"[=(){},]", "", name).replace(" ", "_")
         vutils.save_image(x[:64].float() / 255, out / f"grid_{fn}.png", nrow=8)
     json.dump({"pair": pair, "names": names, "real_AB": {"n": len(real_ab), "classifier": real_cats},
                "results": results, "traj_A&B": {m: {str(t): c["A & B"] for t, c in v.items()} for m, v in traj_cats.items()},

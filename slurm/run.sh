@@ -11,6 +11,8 @@ export CUDA_CACHE_PATH=/scratch/sl11412/.cache/cuda
 export TRITON_CACHE_DIR=/scratch/sl11412/.cache/triton
 export TORCH_HOME=/scratch/sl11412/.cache/torch
 export XDG_CACHE_HOME=/scratch/sl11412/.cache   # tectonic's TeX bundle, pip; keeps home's file count down
+# torch/numpy otherwise start one thread per core of the whole node, far more than the job was given
+export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-1} MKL_NUM_THREADS=${SLURM_CPUS_PER_TASK:-1}
 
 # GPU utilisation trace: explains a "CANCELLED by 0" and shows whether the GPU was kept busy.
 if [ -n "${CUDA_VISIBLE_DEVICES:-}" ]; then

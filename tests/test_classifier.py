@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from celebaflow.classifier import (HeadLayout, loss_fn, noisy, sample_ci_labels, select_subsets,
+from celebaflow.classifier import (HeadLayout, loss_fn, loss_parts, noisy, sample_ci_labels, select_subsets,
                                    train_indices)
 from celebaflow.independence import label_table
 
@@ -44,10 +44,29 @@ def test_ci_labels_independent():
     assert t.log_lift.abs().max() < 0.15
 
 
-def test_select_subsets_counts():
-    table = pd.DataFrame({"k": [4, 4, 4], "subset": ["0-1-2-3", "0-1-2-4", "0-1-2-5"],
-                          "log_lift": [0.1, -2.0, 0.5]})
-    sel = select_subsets(table, n_attr=6, n_quad_top=1, n_quad_random=1, seed=0)
+TABLE = pd.DataFrame({"k": [2, 2, 3, 4, 4, 4], "subset": ["0-1", "2-3", "0-1-2", "0-1-2-3", "0-1-2-4", "0-1-2-5"],
+                      "log_lift": [0.3, 0.2, 0.1, 0.1, -2.0, 0.5]})
+
+
+def test_select_subsets_full():
+    sel = select_subsets(TABLE, n_attr=6, heads="full", n_quad_top=1, n_quad_random=1, seed=0)
     assert len(sel[2]) == 15 and len(sel[3]) == 20          # all pairs and triples of 6 attributes
     assert sel[4][0].tolist() == [0, 1, 2, 4]               # largest |log_lift| first
     assert len(sel[4]) == 2 and len({tuple(r) for r in sel[4]}) == 2
+
+
+def test_select_subsets_other_modes():
+    assert select_subsets(TABLE, n_attr=6, heads="none") == {}
+    pairs = select_subsets(TABLE, n_attr=6, heads="pairs")
+    assert list(pairs) == [2] and len(pairs[2]) == 15
+    s = select_subsets(TABLE, n_attr=6, heads="sample1", seed=0)
+    assert {k: len(v) for k, v in s.items()} == {2: 1, 3: 1, 4: 1}
+    assert "-".join(map(str, s[2][0])) in {"0-1", "2-3"}    # drawn from subsets with a frequent cell
+
+
+def test_loss_parts_sum_to_loss():
+    lay = HeadLayout({2: np.array([[0, 1]]), 3: np.array([[0, 1, 2]])})
+    logits, attrs = torch.randn(4, lay.n_logits), torch.rand(4, 40) < 0.5
+    parts = loss_parts(logits, attrs, lay)
+    assert set(parts) == {"single", "k2", "k3"}
+    assert torch.isclose(sum(parts.values()), loss_fn(logits, attrs, lay))

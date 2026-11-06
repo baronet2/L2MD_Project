@@ -55,9 +55,23 @@ class HeadLayout:
         return HeadLayout(d["subsets"], d["n_attr"])
 
 
-def select_subsets(table, n_attr=40, n_quad_top=1000, n_quad_random=1000, seed=0):
-    """All pairs and triples; for quadruples (too many for one output layer) the n_quad_top subsets whose
-    frequent cells have the largest step-1 |log lift|, plus n_quad_random others with a frequent cell."""
+def select_subsets(table, n_attr=40, heads="full", n_quad_top=1000, n_quad_random=1000, seed=0):
+    """Attribute subsets that get joint outputs, from the step-1 table (columns k, subset, log_lift).
+    heads="none": no joint outputs. "pairs": all pairs. "sample<N>": N random subsets per k among those with a
+    frequent cell. "full": all pairs and triples; for quadruples (too many for one output layer) the n_quad_top
+    subsets whose frequent cells have the largest |log lift|, plus n_quad_random others with a frequent cell."""
+    if heads == "none":
+        return {}
+    if heads == "pairs":
+        return {2: np.array(list(itertools.combinations(range(n_attr), 2)))}
+    if heads.startswith("sample"):
+        n, rng, out = int(heads[len("sample"):]), np.random.default_rng(seed), {}
+        for k, t in table.groupby("k"):
+            subs = t.subset.unique()
+            pick = sorted(rng.choice(len(subs), min(n, len(subs)), replace=False))
+            out[int(k)] = np.array([[int(a) for a in subs[i].split("-")] for i in pick])
+        return out
+    assert heads == "full", heads
     out = {k: np.array(list(itertools.combinations(range(n_attr), k))) for k in (2, 3)}
     quads = table[table.k == 4].assign(abs_lift=lambda d: d.log_lift.abs())
     by_subset = quads.groupby("subset").abs_lift.max().sort_values(ascending=False)
@@ -80,14 +94,19 @@ def noisy(x1, t, x0):
     return (1 - t) * x0 + t * x1
 
 
-def loss_fn(logits, attrs, layout):
-    """BCE over the single outputs + cross-entropy of each joint output on the image's true cell."""
+def loss_parts(logits, attrs, layout):
+    """{"single": BCE over the 40 single outputs, "k<k>": mean cross-entropy of the size-k joint outputs
+    on the image's true cell}."""
     single, joint = layout.split(logits.float())
-    loss = F.binary_cross_entropy_with_logits(single, attrs.float())
+    parts = {"single": F.binary_cross_entropy_with_logits(single, attrs.float())}
     for k, subs in layout.subsets.items():
         cells = cell_index(attrs[:, torch.as_tensor(subs, device=attrs.device)])  # (B, S_k)
-        loss = loss + F.cross_entropy(joint[k].reshape(-1, 2 ** k), cells.reshape(-1))
-    return loss
+        parts[f"k{k}"] = F.cross_entropy(joint[k].reshape(-1, 2 ** k), cells.reshape(-1))
+    return parts
+
+
+def loss_fn(logits, attrs, layout):
+    return sum(loss_parts(logits, attrs, layout).values())
 
 
 def log_probs(logits, layout):
@@ -107,13 +126,19 @@ def sample_ci_labels(probs, seed):
 
 
 @torch.no_grad()
-def mean_loss(net, layout, x1, x0, attrs, t, batch=1000):
-    total = 0.0
+def mean_loss_parts(net, layout, x1, x0, attrs, t, batch=1000):
+    total = {}
     for i in range(0, len(x1), batch):
         with torch.autocast("cuda", dtype=torch.bfloat16):
             logits = net(noisy(to_float(x1[i:i + batch]), t, x0[i:i + batch]))
-        total += loss_fn(logits, attrs[i:i + batch], layout).item() * len(logits)
-    return total / len(x1)
+        for name, v in loss_parts(logits, attrs[i:i + batch], layout).items():
+            total[name] = total.get(name, 0.0) + v.item() * len(logits)
+    return {name: v / len(x1) for name, v in total.items()}
+
+
+def model_key(t, heads):
+    """Checkpoint name of one model: t1.0 for the standard full-head model, t1.0_pairs etc. otherwise."""
+    return f"t{t:.1f}" if heads == "full" else f"t{t:.1f}_{heads}"
 
 
 def train(args):
@@ -136,11 +161,18 @@ def train(args):
     val_attrs = torch.from_numpy(np.load(args.val_labels) if args.val_labels else d["attrs"][va]).to(dev)
     val_x0 = torch.randn(val_x1.shape, generator=torch.Generator().manual_seed(1)).to(dev)
 
-    layout = HeadLayout(select_subsets(pd.read_csv(args.table), len(attr_names), seed=args.seed), len(attr_names))
-    print(f"{len(images)} training images; {layout.n_logits} outputs per model; t = {args.ts}", flush=True)
-
+    # one model per (t, heads) pair; a single --heads value applies to every t
     ts = [float(t) for t in args.ts.split(",")]
-    nets = [make_classifier(layout.n_logits).to(dev).to(memory_format=torch.channels_last) for _ in ts]
+    heads = args.heads.split(",")
+    heads = heads * len(ts) if len(heads) == 1 else heads
+    assert len(heads) == len(ts), (args.ts, args.heads)
+    keys = [model_key(t, h) for t, h in zip(ts, heads)]
+    table = pd.read_csv(args.table)
+    layouts = [HeadLayout(select_subsets(table, len(attr_names), h, seed=args.seed), len(attr_names)) for h in heads]
+    print(f"{len(images)} training images; outputs per model: "
+          + ", ".join(f"{k} {lay.n_logits}" for k, lay in zip(keys, layouts)), flush=True)
+
+    nets = [make_classifier(lay.n_logits).to(dev).to(memory_format=torch.channels_last) for lay in layouts]
     opts = [torch.optim.AdamW(n.parameters(), lr=args.lr, weight_decay=0.05) for n in nets]
     scheds = [torch.optim.lr_scheduler.OneCycleLR(o, args.lr, total_steps=args.steps) for o in opts]
     best = [float("inf")] * len(ts)
@@ -155,8 +187,9 @@ def train(args):
         print("resumed at step", step, flush=True)
 
     def save_best(i):
-        torch.save({"state_dict": nets[i].state_dict(), "layout": layout.to_json(), "t": ts[i], "step": step,
-                    "val_loss": best[i], "attr_names": attr_names, "args": vars(args)}, out / f"t{ts[i]:.1f}.pt")
+        torch.save({"state_dict": nets[i].state_dict(), "layout": layouts[i].to_json(), "t": ts[i], "heads": heads[i],
+                    "step": step, "val_loss": best[i], "attr_names": attr_names, "args": vars(args)},
+                   out / f"{keys[i]}.pt")
 
     logf = open(out / "log.jsonl", "a")
     t_start = time.time()
@@ -167,7 +200,7 @@ def train(args):
         x1, y = to_float(images[bi]), attrs[bi]
         x0 = torch.randn_like(x1)
         losses = []
-        for t, net, opt, sched in zip(ts, nets, opts, scheds):
+        for t, layout, net, opt, sched in zip(ts, layouts, nets, opts, scheds):
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 logits = net(noisy(x1, t, x0).contiguous(memory_format=torch.channels_last))
             loss = loss_fn(logits, y, layout)
@@ -180,20 +213,25 @@ def train(args):
 
         if step % args.log_every == 0:
             el = time.time() - t_start
-            rec = {"step": step, "loss": {f"{t:.1f}": round(l.item(), 4) for t, l in zip(ts, losses)},
+            rec = {"step": step, "loss": {k: round(l.item(), 4) for k, l in zip(keys, losses)},
                    "s_per_step": el / step, "max_mem_gb": torch.cuda.max_memory_allocated() / 1e9}
             logf.write(json.dumps(rec) + "\n")
             logf.flush()
             print(json.dumps(rec), flush=True)
         if step % args.val_every == 0 or step == args.steps:
+            val = {}
             for i, net in enumerate(nets):
                 net.eval()
-                v = mean_loss(net, layout, val_x1, val_x0, val_attrs, ts[i])
+                parts = mean_loss_parts(net, layouts[i], val_x1, val_x0, val_attrs, ts[i])
                 net.train()
-                if v < best[i]:
-                    best[i] = v
+                val[keys[i]] = {name: round(v, 4) for name, v in parts.items()}
+                if sum(parts.values()) < best[i]:
+                    best[i] = sum(parts.values())
                     save_best(i)
-            print(json.dumps({"step": step, "val_loss": {f"{t:.1f}": round(b, 4) for t, b in zip(ts, best)}}), flush=True)
+            rec = {"step": step, "val": val}
+            logf.write(json.dumps(rec) + "\n")
+            logf.flush()
+            print(json.dumps(rec), flush=True)
             torch.save({"nets": [n.state_dict() for n in nets], "opts": [o.state_dict() for o in opts],
                         "scheds": [s.state_dict() for s in scheds], "step": step, "best": best}, out / "last.pt.tmp")
             (out / "last.pt.tmp").replace(out / "last.pt")
@@ -226,6 +264,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", required=True, help="run name under results/celeba/classifiers/")
     ap.add_argument("--ts", default="0.2,0.4,0.6,0.8,0.9,1.0")
+    ap.add_argument("--heads", default="full", help="joint outputs per model: full, pairs, none or sample<N>; "
+                                                    "one value for all models or one per --ts entry")
     ap.add_argument("--data", default="data/celeba/celeba64.npz")
     ap.add_argument("--table", default="results/celeba/independence/label_table.csv.gz")
     ap.add_argument("--labels", help="(n_train, 40) bool .npy replacing the CelebA train labels")

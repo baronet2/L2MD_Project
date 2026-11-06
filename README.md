@@ -51,3 +51,41 @@ velocities/densities), `model.py` (MLP v(x,t,y), y multi-hot, 0 = unknown), `tra
 - `fig3_trajectories.png`: trajectories and composed velocity field
 - `fig4_sweep_p_ab.png`: fraction on A&B vs shared-blob mass, for w = 1, 2, 4
 - `fig5_overview.png`: setup (noise, data, labels shown to the model) + marginals over time
+
+# celebaflow: product vs joint guidance on CelebA
+
+Question: for guided flow matching, how does the product p(x)·Πₐ p(a|x) (naive CFG composition) compare with
+the joint p(x)·p(S|x) (conditioning on the whole attribute group S), with data, model and training held fixed?
+`docs/naive_composition_proof.pdf` shows naive composition can miss even a correct target: what decides it is
+whether the labels are independent given the *noisy* image x_t at every t. Steps 1–2 measure that on CelebA.
+
+Data: raw CelebA in `/scratch/sl11412/datasets/CelebA/`; `data/` and `results/` are symlinks to
+`/scratch/sl11412/projects/L2MD_Project/`. Environment: `environment.yml` in a Singularity overlay
+(`slurm/make_overlay.sh`); every command runs as a Slurm job through `slurm/run.sh`.
+
+Files in `celebaflow/`:
+
+| module | what |
+|---|---|
+| `preprocess.py` | raw zip -> `data/celeba/celeba64.npz` (64×64, attributes, splits) |
+| `data.py` | loader, stage-2 label pairs, label observation, `cell_index` |
+| `independence.py` | step 1 (label table) and step 2 (per-t classifiers): joint vs product |
+| `classifier.py` | one ResNet-50 per noise level t, single + joint outputs; t=1 is the attribute judge |
+| `independence_plots.py` | figures for steps 1–2 |
+| `unet.py`, `train_flow.py`, `sample.py` | flow-matching UNet, training (stage 1 unconditional, stage 2 labels), sampling |
+| `fid.py` | FID, KID, stage-1 report |
+| `composition.py` | naive vs direct composition experiments on a stage-2 model |
+
+Commands (`J="--account=torch_pr_352_courant --output=results/slurm-%x-%j.log"`, GPU jobs add
+`--gres=gpu:1 --constraint="b200|h200|h100|l40s|rtx6000"` in place of `<gpu>`):
+
+```
+sbatch $J --cpus-per-task=2 --mem=16G --time=02:00:00 slurm/run.sh python -u -m celebaflow.preprocess
+sbatch $J --cpus-per-task=2 --mem=16G --time=01:00:00 slurm/run.sh bash slurm/jobs/step1.sh
+sbatch $J <gpu> --cpus-per-task=8 --mem=46G --time=03:00:00 slurm/run.sh bash slurm/jobs/classifiers.sh celeba
+sbatch $J <gpu> --cpus-per-task=8 --mem=46G --time=02:00:00 slurm/run.sh bash slurm/jobs/after_classifiers.sh
+sbatch $J <gpu> --cpus-per-task=8 --mem=46G --time=04:00:00 slurm/run.sh bash slurm/jobs/control.sh
+sbatch $J --cpus-per-task=2 --mem=16G --time=01:00:00 slurm/run.sh python -u -m celebaflow.independence_plots
+```
+
+Tests: `srun --account=torch_pr_352_courant --cpus-per-task=2 --mem=8G --time=00:20:00 slurm/run.sh python -m pytest -q tests/`

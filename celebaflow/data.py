@@ -71,3 +71,12 @@ def observed_labels(full, p_joint, generator=None):
     pick = torch.randint(0, 2, (len(full),), generator=generator, device=full.device)
     one = torch.nn.functional.one_hot(pick, 2).float()
     return torch.where((multi & ~keep_all)[:, None], one, full)
+
+
+def cell_index(values):
+    """(..., k) bool -> int64 cell number sum_i values[..., i] * 2**i. The only definition of cell order."""
+    k = values.shape[-1]
+    if isinstance(values, torch.Tensor):
+        powers = 2 ** torch.arange(k, device=values.device)
+        return (values.long() * powers).sum(-1)
+    return (values.astype(np.int64) * 2 ** np.arange(k)).sum(-1)

@@ -5,6 +5,8 @@ subset has 2^k *cells* (value patterns); cell c sets attribute subset[i] to bit 
 
 Step 1 (label table only):
     python -m celebaflow.independence labels --split train
+Step 2 (per-t classifiers: joint output vs product of single outputs, on test images):
+    python -m celebaflow.independence classifiers --name celeba
 """
 import argparse
 import itertools
@@ -15,14 +17,8 @@ import numpy as np
 import pandas as pd
 import torch
 
-
-def cell_index(values):
-    """(..., k) bool -> int64 cell number sum_i values[..., i] * 2**i. The only definition of cell order."""
-    k = values.shape[-1]
-    if isinstance(values, torch.Tensor):
-        powers = 2 ** torch.arange(k, device=values.device)
-        return (values.long() * powers).sum(-1)
-    return (values.astype(np.int64) * 2 ** np.arange(k)).sum(-1)
+from celebaflow.classifier import RUNS, load_checkpoint, log_probs, noisy, product_cell_log_probs
+from celebaflow.data import SPLITS, cell_index, to_float  # noqa: F401  (cell_index re-exported)
 
 
 def group_name(attr_names, subset, cell):
@@ -95,6 +91,167 @@ def run_labels(args):
     print(json.dumps({k: v for k, v in summary.items()}, indent=1))
 
 
+def cell_gaps(single_lp, joint_lp, layout):
+    """Per image, subset and cell: log p_joint(cell | x_t) - log prod_i p(attribute i = bit i | x_t).
+    At w=1 this is exactly the term naive composition drops (its x-gradient is the guidance error)."""
+    return {k: joint_lp[k] - product_cell_log_probs(single_lp, subs) for k, subs in layout.subsets.items()}
+
+
+def bootstrap_mean_ci(values, n_boot=200, seed=0):
+    """95% percentile bootstrap interval of the column means of values (N, S), resampling rows (images)."""
+    n, dev = len(values), values.device
+    idx = torch.randint(0, n, (n_boot, n), generator=torch.Generator(device=dev).manual_seed(seed), device=dev)
+    weights = torch.zeros(n_boot, n, device=dev).scatter_add_(1, idx, torch.ones(n_boot, n, device=dev)) / n
+    means = weights @ values.float()
+    q = torch.tensor([0.025, 0.975], device=dev)
+    lo, hi = torch.quantile(means, q, dim=0)
+    return lo.cpu().numpy(), hi.cpu().numpy()
+
+
+def load_test(data, labels_test=None, seed=0):
+    """Test images (uint8, CPU), their labels (GPU) and one fixed noise draw per image, shared by every t."""
+    d = np.load(data)
+    te = np.nonzero(d["split"] == SPLITS["test"])[0]
+    x1 = torch.from_numpy(d["images"][te]).permute(0, 3, 1, 2).contiguous()
+    attrs = torch.from_numpy(np.load(labels_test) if labels_test else d["attrs"][te]).cuda()
+    x0 = torch.randn(x1.shape, generator=torch.Generator().manual_seed(seed))
+    return x1, attrs, x0
+
+
+@torch.no_grad()
+def evaluate_t(net, layout, x1, attrs, x0, t, batch=500):
+    """Accumulate, for one classifier, the per-image gap at each image's true cell (N, S) and per-cell sums."""
+    acc = {k: {"g_true": [], "lp_joint": 0.0, "pos_sum": 0.0, "pos_abs": 0.0, "pos_n": 0.0, "all_sum": 0.0}
+           for k in layout.subsets}
+    for i in range(0, len(x1), batch):
+        xb = noisy(to_float(x1[i:i + batch].cuda()), t, x0[i:i + batch].cuda())
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            logits = net(xb).float()
+        single_lp, joint_lp = log_probs(logits, layout)
+        gaps = cell_gaps(single_lp, joint_lp, layout)
+        y = attrs[i:i + batch]
+        for k, subs in layout.subsets.items():
+            cells = cell_index(y[:, torch.as_tensor(subs, device=y.device)])            # (B, S)
+            g_true = gaps[k].gather(-1, cells[..., None]).squeeze(-1)                   # (B, S)
+            flat = (torch.arange(len(subs), device=y.device) * 2 ** k + cells).reshape(-1)
+            size = len(subs) * 2 ** k
+            a = acc[k]
+            a["g_true"].append(g_true)
+            a["lp_joint"] += joint_lp[k].gather(-1, cells[..., None]).squeeze(-1).sum(0)
+            a["pos_sum"] += torch.zeros(size, device=y.device).scatter_add_(0, flat, g_true.reshape(-1))
+            a["pos_abs"] += torch.zeros(size, device=y.device).scatter_add_(0, flat, g_true.abs().reshape(-1))
+            a["pos_n"] += torch.zeros(size, device=y.device).scatter_add_(0, flat, torch.ones_like(g_true).reshape(-1))
+            a["all_sum"] += gaps[k].sum(0).reshape(-1)
+    return acc
+
+
+def evaluate(name, heads, table, ts, data, labels_test=None, seed=0):
+    """by_group: per group and t, the gap on test images that have the group (n_test of them) and on all images.
+    by_subset: per attribute subset and t, held-out NLL of the true cell under the joint output and under the
+    product; nll_diff = NLL_prod - NLL_joint > 0 means the joint output predicts better."""
+    from celebaflow.classifier import model_key
+    x1, attrs, x0 = load_test(data, labels_test, seed)
+    n = len(x1)
+    by_group, by_subset = [], []
+    for t in ts:
+        net, layout, _ = load_checkpoint(RUNS / name / f"{model_key(t, heads)}.pt")
+        acc = evaluate_t(net, layout, x1, attrs, x0, t)
+        for k, subs in layout.subsets.items():
+            a = acc[k]
+            g_true = torch.cat(a["g_true"])                                                # (N, S)
+            lo, hi = bootstrap_mean_ci(g_true)
+            nll_joint = (-a["lp_joint"] / n).cpu().numpy()
+            nll_diff = g_true.mean(0).cpu().numpy()
+            sub_names = ["-".join(map(str, s)) for s in subs]
+            by_subset.append(pd.DataFrame({"k": k, "subset": sub_names, "t": t, "nll_joint": nll_joint,
+                                           "nll_prod": nll_joint + nll_diff, "nll_diff": nll_diff,
+                                           "nll_diff_lo": lo, "nll_diff_hi": hi}))
+            row_of = {s: r for r, s in enumerate(sub_names)}
+            groups = table[(table.k == k) & table.subset.isin(row_of)]
+            flat = np.array([row_of[s] for s in groups.subset]) * 2 ** k + groups.cell.to_numpy()
+            pos_n = a["pos_n"].cpu().numpy()[flat]
+            with np.errstate(invalid="ignore", divide="ignore"):
+                by_group.append(pd.DataFrame({
+                    "name": groups["name"].to_numpy(), "k": k, "t": t, "n_test": pos_n.astype(int),
+                    "mean_gap_pos": a["pos_sum"].cpu().numpy()[flat] / pos_n,
+                    "abs_gap_pos": a["pos_abs"].cpu().numpy()[flat] / pos_n,
+                    "mean_gap_all": a["all_sum"].cpu().numpy()[flat] / n}))
+        print(f"t={t}: done", flush=True)
+    return pd.concat(by_group, ignore_index=True), pd.concat(by_subset, ignore_index=True)
+
+
+def score_error(name, heads, groups, ts, data, labels_test=None, n_img=500, batch=100, seed=0):
+    """Per group and t: mean ||grad_x gap|| / mean ||grad_x log p_joint(S | x_t)|| over up to n_img test images
+    that have S, i.e. the size of naive guidance's direction error relative to the joint guidance direction."""
+    from celebaflow.classifier import model_key
+    x1, attrs, x0 = load_test(data, labels_test, seed)
+    rows = []
+    for t in ts:
+        net, layout, _ = load_checkpoint(RUNS / name / f"{model_key(t, heads)}.pt")
+        for g in groups.itertuples():
+            subs = layout.subsets[g.k]
+            s = [r for r, row in enumerate(subs) if "-".join(map(str, row)) == g.subset][0]
+            has = (cell_index(attrs[:, torch.as_tensor(subs[s], device=attrs.device)]) == g.cell).nonzero()[:n_img, 0]
+            norm_gap, norm_joint = [], []
+            for i in range(0, len(has), batch):
+                idx = has[i:i + batch].cpu()
+                xt = noisy(to_float(x1[idx].cuda()), t, x0[idx].cuda()).requires_grad_()
+                single_lp, joint_lp = log_probs(net(xt), layout)
+                lp_joint = joint_lp[g.k][:, s, g.cell]
+                lp_prod = product_cell_log_probs(single_lp, subs[s:s + 1])[:, 0, g.cell]
+                d_gap, = torch.autograd.grad((lp_joint - lp_prod).sum(), xt, retain_graph=True)
+                d_joint, = torch.autograd.grad(lp_joint.sum(), xt)
+                norm_gap.append(d_gap.flatten(1).norm(dim=1))
+                norm_joint.append(d_joint.flatten(1).norm(dim=1))
+            ng, nj = torch.cat(norm_gap).mean().item(), torch.cat(norm_joint).mean().item()
+            rows.append({"name": g.name, "k": g.k, "t": t, "n": len(has), "grad_gap": ng, "grad_joint": nj,
+                         "relative_error": ng / nj})
+        print(f"score error t={t}: done", flush=True)
+    return pd.DataFrame(rows)
+
+
+def summarize(by_group, by_subset, min_n_test=30):
+    out = {}
+    for (k, t), g in by_group[by_group.n_test >= min_n_test].groupby(["k", "t"]):
+        s = by_subset[(by_subset.k == k) & (by_subset.t == t)]
+        out.setdefault(f"k{k}", {})[f"t{t:.1f}"] = {
+            "n_groups": int(len(g)),
+            "abs_gap_median": float(g.abs_gap_pos.median()),
+            "abs_gap_p90": float(g.abs_gap_pos.quantile(0.9)),
+            "mean_gap_median": float(g.mean_gap_pos.median()),
+            "n_subsets": int(len(s)),
+            "frac_joint_better": float((s.nll_diff_lo > 0).mean()),
+            "frac_product_better": float((s.nll_diff_hi < 0).mean()),
+            "nll_diff_median": float(s.nll_diff.median()),
+        }
+    return out
+
+
+def run_classifiers(args):
+    ts = [float(t) for t in args.ts.split(",")]
+    table = pd.read_csv(args.table)
+    by_group, by_subset = evaluate(args.name, args.heads, table, ts, args.data, args.labels_test)
+    out = Path(args.out_dir) / args.name
+    out.mkdir(parents=True, exist_ok=True)
+    by_group.to_csv(out / "by_group.csv.gz", index=False)
+    by_subset.to_csv(out / "by_subset.csv.gz", index=False)
+    t_ref = min(ts, key=lambda t: abs(t - 0.6))  # rank groups by their gap at a mid noise level
+    mid = by_group[(by_group.t == t_ref) & (by_group.n_test >= 30)]
+    top = mid.sort_values("abs_gap_pos", ascending=False).head(50)
+    groups = table.set_index("name").loc[top["name"], ["k", "subset", "cell"]].reset_index()
+    err = score_error(args.name, args.heads, groups, ts, args.data, args.labels_test)
+    err.to_csv(out / "score_error.csv", index=False)
+    summary = {"name": args.name, "heads": args.heads, "labels_test": args.labels_test,
+               **summarize(by_group, by_subset),
+               "relative_score_error_median_by_t": err.groupby("t").relative_error.median().round(4).to_dict()}
+    summary["relative_score_error_median_by_t"] = {f"t{t:.1f}": v for t, v in
+                                                   summary["relative_score_error_median_by_t"].items()}
+    path = Path(args.summary_dir) / f"step2_{args.name}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    json.dump(summary, open(path, "w"), indent=1)
+    print(json.dumps(summary, indent=1))
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -105,9 +262,20 @@ def main():
     lab.add_argument("--min_count", type=int, default=100)
     lab.add_argument("--out_dir", default="results/celeba/independence")
     lab.add_argument("--summary", default="figures/celeba/independence/step1_summary.json")
+    clf = sub.add_parser("classifiers", help="step 2: joint vs product under the per-t classifiers")
+    clf.add_argument("--name", required=True, help="classifier run under results/celeba/classifiers/")
+    clf.add_argument("--heads", default="sample1000")
+    clf.add_argument("--ts", default="0.2,0.4,0.6,0.8,0.9,1.0")
+    clf.add_argument("--data", default="data/celeba/celeba64.npz")
+    clf.add_argument("--table", default="results/celeba/independence/label_table.csv.gz")
+    clf.add_argument("--labels_test", help="(n_test, 40) bool .npy replacing the CelebA test labels (control)")
+    clf.add_argument("--out_dir", default="results/celeba/independence")
+    clf.add_argument("--summary_dir", default="figures/celeba/independence")
     args = ap.parse_args()
     if args.cmd == "labels":
         run_labels(args)
+    else:
+        run_classifiers(args)
 
 
 if __name__ == "__main__":

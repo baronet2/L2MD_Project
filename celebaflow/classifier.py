@@ -24,8 +24,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torchvision
 
-from celebaflow.data import SPLITS, to_float
-from celebaflow.independence import cell_index
+from celebaflow.data import SPLITS, cell_index, to_float
 
 RUNS = Path("results/celeba/classifiers")
 
@@ -138,7 +137,10 @@ def accuracy_metrics(logits, attrs, layout):
     both = ((pos > 0) & (neg > 0)).cpu().numpy()
     out = {"single_acc": (pred == y).float().mean().item(),
            "single_balanced_acc": float(((tpr + tnr) / 2)[both].mean()),
-           "single_majority_acc": torch.maximum(pos, neg).div(len(y)).mean().item()}
+           "single_majority_acc": torch.maximum(pos, neg).div(len(y)).mean().item(),
+           "per_attr_acc": (pred == y).float().mean(0).tolist(),
+           "per_attr_balanced_acc": [float(b) if ok else None for b, ok in zip((tpr + tnr) / 2, both)],
+           "per_attr_positive_rate": pos.div(len(y)).tolist()}
     for k, subs in layout.subsets.items():
         cells = cell_index(y[:, torch.as_tensor(subs, device=y.device)])                 # (N, S)
         majority = torch.stack([torch.bincount(cells[:, s], minlength=2 ** k).max() for s in range(len(subs))])
@@ -298,7 +300,10 @@ def val_accuracy(name, data, n_val=5000, batch=1000):
         for i in range(0, len(x1), batch):
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 logits.append(net(noisy(to_float(x1[i:i + batch]), ck["t"], x0[i:i + batch])).float())
-        out[path.stem] = {"step": ck["step"], **accuracy_metrics(torch.cat(logits), attrs, layout)}
+        m = accuracy_metrics(torch.cat(logits), attrs, layout)
+        for key in ("per_attr_acc", "per_attr_balanced_acc", "per_attr_positive_rate"):
+            m[key] = dict(zip(ck["attr_names"], m[key]))
+        out[path.stem] = {"step": ck["step"], **m}
     return out
 
 
@@ -346,7 +351,7 @@ def main():
     if args.cache or args.sample_ci_labels:
         d = np.load(args.data)
         keep = np.ones(len(d["split"]), bool) if args.cache else d["split"] == SPLITS[args.split]
-        net, layout, _ = load_classifier(args.name, 1.0)
+        net, layout, _ = load_classifier(args.name, 1.0, args.heads)
         imgs = torch.from_numpy(d["images"][keep]).permute(0, 3, 1, 2).contiguous()
         probs = predict(net, layout, imgs).cpu().numpy()
         if args.cache:

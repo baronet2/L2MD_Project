@@ -155,6 +155,7 @@ def main():
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--classifier", default="celeba", help="classifier run name; its t=1 model is the judge")
+    ap.add_argument("--classifier_heads", default="sample1000")
     ap.add_argument("--data", default="data/celeba/celeba64.npz")
     ap.add_argument("--n", type=int, default=5000)
     ap.add_argument("--n_steps", type=int, default=100)
@@ -166,7 +167,7 @@ def main():
     model, ck = load_ema(args.ckpt)
     pair = ck["args"]["pair"]
     names = pair_names(pair)
-    clf, clf_layout, attr_names = load_classifier(args.classifier, 1.0)
+    clf, clf_layout, attr_names = load_classifier(args.classifier, 1.0, args.classifier_heads)
     tests = label_tests(pair, attr_names)
     inc = Inception()
 

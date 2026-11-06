@@ -93,6 +93,21 @@ def noisy(x1, t, x0):
     return (1 - t) * x0 + t * x1
 
 
+def augment(x, max_shift=4):
+    """Per image: random left-right flip and a random shift of up to max_shift pixels (edges replicated).
+    Without it the clean (t=1) classifier memorises the training images; noise already augments t<1.
+    A flip is invertible, so labels independent given the image stay independent given the flipped image."""
+    b, _, h, w = x.shape
+    flip = torch.rand(b, device=x.device) < 0.5
+    x = torch.where(flip[:, None, None, None], x.flip(3), x)
+    padded = F.pad(x, (max_shift,) * 4, mode="replicate")
+    dy, dx = torch.randint(0, 2 * max_shift + 1, (2, b), device=x.device)
+    rows = (torch.arange(h, device=x.device)[None] + dy[:, None])[:, :, None]    # (B, H, 1)
+    cols = (torch.arange(w, device=x.device)[None] + dx[:, None])[:, None, :]    # (B, 1, W)
+    out = padded.permute(0, 2, 3, 1)[torch.arange(b, device=x.device)[:, None, None], rows, cols]  # (B, H, W, C)
+    return out.permute(0, 3, 1, 2).contiguous()
+
+
 def loss_parts(logits, attrs, layout):
     """{"single": BCE over the 40 single outputs, "k<k>": mean cross-entropy of the size-k joint outputs
     on the image's true cell}."""
@@ -231,7 +246,7 @@ def train(args):
         n.train()
     while step < args.steps:
         bi = torch.randint(0, len(images), (args.batch,), device=dev)
-        x1, y = to_float(images[bi]), attrs[bi]
+        x1, y = augment(to_float(images[bi])), attrs[bi]
         x0 = torch.randn_like(x1)
         losses = []
         for t, layout, net, opt, sched in zip(ts, layouts, nets, opts, scheds):

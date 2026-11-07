@@ -16,6 +16,7 @@ import torchvision.utils as vutils
 
 from celebaflow.classifier import RUNS, noisy
 from celebaflow.data import SPLITS, to_float
+from celebaflow.independence import load_test
 
 # Reference palette (dataviz skill), first three categorical slots: distinguishable for all CVD types.
 BLUE, ORANGE, AQUA = "#2a78d6", "#eb6834", "#1baf7a"
@@ -106,7 +107,8 @@ def plot_joint_wins_vs_t(real, control, out):
                     label=f"product better ({label})")
         ax.set_title(f"subsets of {k} attributes")
         ax.set_xlabel("t  (0 = noise, 1 = image)")
-        ax.set_ylim(0, 1)
+        ax.set_yscale("log")
+        ax.set_ylim(1e-3, 1)
     axes[0].set_ylabel("fraction of subsets")
     axes[1].legend(fontsize=8, ncol=2, loc="upper center", bbox_to_anchor=(0.5, -0.22))
     _save(fig, out)
@@ -180,6 +182,69 @@ def plot_noise_levels(imgs_uint8, ts, x0, out):
     _save(fig, out)
 
 
+BOTH = 3   # cell index of "both attributes present" (bit i = attribute i of the pair)
+
+
+def plot_pair_examples(probs, x1, attrs, x0, attr_names, out):
+    """One test image per attribute pair, at each noise level, with the probability that both attributes are
+    present from the joint output and from the product of the two single outputs. The image is a typical one:
+    among those labelled with both, the one with the median gap |log joint - log product| averaged over t."""
+    ts, pairs = probs["ts"], probs["pairs"]
+    fig = plt.figure(figsize=(1.25 * len(ts) + 0.6, 3.0 * len(pairs)))
+    gs = fig.add_gridspec(2 * len(pairs), len(ts), height_ratios=[1, 1.25] * len(pairs), hspace=0.6)
+    for j, (a, b) in enumerate(pairs):
+        pj, pp = np.exp(probs["joint"][:, j, :, BOTH]), np.exp(probs["prod"][:, j, :, BOTH])     # (T, N)
+        labelled = (attrs[:, a] & attrs[:, b]).numpy()
+        gap = np.abs(probs["joint"][:, j, :, BOTH] - probs["prod"][:, j, :, BOTH]).mean(0)
+        idx = np.nonzero(labelled)[0]
+        i = int(idx[np.argsort(gap[idx])[len(idx) // 2]])
+        for c, t in enumerate(ts):
+            ax = fig.add_subplot(gs[2 * j, c])
+            img = noisy(to_float(x1[i:i + 1]), float(t), x0[i:i + 1]).clamp(-1, 1)[0]
+            ax.imshow(((img + 1) / 2).permute(1, 2, 0).numpy())
+            ax.set_axis_off()
+            ax.set_title(f"t = {t:g}")
+        ax = fig.add_subplot(gs[2 * j + 1, :])
+        x = np.arange(len(ts))                         # one position per image column above
+        ax.plot(x, pj[:, i], color=BLUE, marker="o", ms=6, lw=2, label="joint output   p(A, B | x_t)")
+        ax.plot(x, pp[:, i], color=ORANGE, marker="o", ms=6, lw=2, label="product   p(A | x_t) · p(B | x_t)")
+        ax.set_xlim(-0.5, len(ts) - 0.5)
+        ax.set_xticks(x, [f"{t:g}" for t in ts])
+        ax.set_yscale("log")
+        ax.set_ylim(1e-3, 1)
+        if j == len(pairs) - 1:
+            ax.set_xlabel("t  (0 = noise, 1 = image)")
+        ax.set_ylabel("p(both present), log")
+        ax.set_title(f"A = {attr_names[a]},  B = {attr_names[b]}")
+    fig.legend(*ax.get_legend_handles_labels(), loc="lower center", bbox_to_anchor=(0.5, 0.99), ncol=2, fontsize=9)
+    fig.savefig(out, bbox_inches="tight")
+    plt.close(fig)
+
+
+def plot_pair_scatter(real, control, attr_names, j, out, lo=-5):
+    """Every test image: log10 p(both present | x_t) from the joint output vs from the product, per t, for the
+    real labels and the control. Points on the dashed diagonal are images where the two agree."""
+    ts, (a, b) = real["ts"], real["pairs"][j]
+    fig, axes = plt.subplots(2, len(ts), figsize=(1.9 * len(ts), 4.4), sharex=True, sharey=True, squeeze=False)
+    for r, (probs, label) in enumerate([(real, "CelebA labels"), (control, "control")]):
+        for c, t in enumerate(ts):
+            ax = axes[r, c]
+            lj, lp = probs["joint"][c, j, :, BOTH], probs["prod"][c, j, :, BOTH]
+            ax.hexbin(np.clip(lp / np.log(10), lo, 0), np.clip(lj / np.log(10), lo, 0), gridsize=35, bins="log",
+                      cmap="Blues", mincnt=1, extent=(lo, 0, lo, 0), linewidths=0)
+            ax.plot([lo, 0], [lo, 0], color=MUTED, lw=0.8, ls="--")
+            ax.text(0.04, 0.96, f"median |gap|\n{np.median(np.abs(lj - lp)):.2f} nats", transform=ax.transAxes,
+                    va="top", fontsize=7, color=MUTED)
+            if r == 0:
+                ax.set_title(f"t = {t:g}")
+            if r == 1:
+                ax.set_xlabel("product, log10 p")
+            if c == 0:
+                ax.set_ylabel(f"{label}\njoint output, log10 p")
+    fig.suptitle(f"p({attr_names[a]}, {attr_names[b]} | x_t) on {lj.shape[0]:,} test images")
+    _save(fig, out)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--results", default="results/celeba/independence")
@@ -229,6 +294,20 @@ def main():
     imgs = torch.from_numpy(d["images"][te]).permute(0, 3, 1, 2)
     plot_noise_levels(imgs, [0.2, 0.4, 0.6, 0.8, 0.9, 1.0], torch.randn(imgs.shape, generator=torch.Generator().manual_seed(0)),
                       out / "fig6_noise_levels.png")
+
+    paths = [res / "pairs" / f"{n}.npz" for n in (args.real, args.control)]
+    if all(p.exists() for p in paths):
+        real_p, ci_p = (dict(np.load(p)) for p in paths)
+        names = [str(n) for n in d["attr_names"]]
+        x1, attrs, x0 = load_test(args.data, dev="cpu")
+        plot_pair_examples(real_p, x1, attrs, x0, names, out / "fig8_pair_examples.png")
+        for j, (a, b) in enumerate(real_p["pairs"]):
+            plot_pair_scatter(real_p, ci_p, names, j, out / f"fig9_pair_scatter_{names[a]}_{names[b]}.png")
+            for label, p in (("real", real_p), ("control", ci_p)):
+                gap = np.abs(p["joint"][:, j, :, BOTH] - p["prod"][:, j, :, BOTH])                 # (T, N)
+                print(f"{names[a]} & {names[b]} {label}: median |gap| per t",
+                      np.round(np.median(gap, 1), 3).tolist(), "| frac > log 2:",
+                      np.round((gap > np.log(2)).mean(1), 3).tolist())
     print("wrote figures to", out)
 
 

@@ -108,12 +108,12 @@ def bootstrap_mean_ci(values, n_boot=200, seed=0):
     return lo.cpu().numpy(), hi.cpu().numpy()
 
 
-def load_test(data, labels_test=None, seed=0):
-    """Test images (uint8, CPU), their labels (GPU) and one fixed noise draw per image, shared by every t."""
+def load_test(data, labels_test=None, seed=0, dev="cuda"):
+    """Test images (uint8, CPU), their labels (on dev) and one fixed noise draw per image, shared by every t."""
     d = np.load(data)
     te = np.nonzero(d["split"] == SPLITS["test"])[0]
     x1 = torch.from_numpy(d["images"][te]).permute(0, 3, 1, 2).contiguous()
-    attrs = torch.from_numpy(np.load(labels_test) if labels_test else d["attrs"][te]).cuda()
+    attrs = torch.from_numpy(np.load(labels_test) if labels_test else d["attrs"][te]).to(dev)
     x0 = torch.randn(x1.shape, generator=torch.Generator().manual_seed(seed))
     return x1, attrs, x0
 
@@ -142,6 +142,39 @@ def evaluate_t(net, layout, x1, attrs, x0, t, batch=500, dev="cuda"):
             a["pos_n"] += torch.zeros(size, device=y.device).scatter_add_(0, flat, torch.ones_like(g_true).reshape(-1))
             a["all_sum"] += gaps[k].sum(0).reshape(-1)
     return acc
+
+
+@torch.no_grad()
+def pair_log_probs(net, layout, x1, x0, t, pair, batch=500, dev="cuda"):
+    """Per image, log p(cell | x_t) of one attribute pair's 4 cells (bit i = attribute pair[i]) from the joint
+    output and from the product of the single outputs: two (N, 4) tensors."""
+    s = [tuple(p) for p in layout.subsets[2]].index(tuple(pair))
+    joint, prod = [], []
+    for i in range(0, len(x1), batch):
+        xb = noisy(to_float(x1[i:i + batch].to(dev)), t, x0[i:i + batch].to(dev))
+        single_lp, joint_lp = log_probs(net(xb), layout)
+        joint.append(joint_lp[2][:, s].cpu())
+        prod.append(product_cell_log_probs(single_lp, np.array([pair]))[:, 0].cpu())
+    return torch.cat(joint), torch.cat(prod)
+
+
+def run_pairs(args):
+    """Saves, per classifier run, joint and product log-probs of each pair at each t on the test images."""
+    x1, _, x0 = load_test(args.data, seed=0)
+    ts = [float(t) for t in args.ts.split(",")]
+    pairs = [tuple(int(a) for a in p.split("-")) for p in args.pairs.split(",")]
+    out = Path(args.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    for name in args.names.split(","):
+        joint = np.zeros((len(ts), len(pairs), len(x1), 4), np.float32)
+        prod = np.zeros_like(joint)
+        for i, t in enumerate(ts):
+            net, layout, _ = load_checkpoint(RUNS / name / f"{model_key(t, args.heads)}.pt")
+            for j, pair in enumerate(pairs):
+                jl, pl = pair_log_probs(net, layout, x1, x0, t, pair)
+                joint[i, j], prod[i, j] = jl.numpy(), pl.numpy()
+        np.savez(out / f"{name}.npz", joint=joint, prod=prod, ts=np.array(ts), pairs=np.array(pairs))
+        print("wrote", out / f"{name}.npz", flush=True)
 
 
 def evaluate(name, heads, table, ts, data, labels_test=None, seed=0):
@@ -269,9 +302,18 @@ def main():
     clf.add_argument("--labels_test", help="(n_test, 40) bool .npy replacing the CelebA test labels (control)")
     clf.add_argument("--out_dir", default="results/celeba/independence")
     clf.add_argument("--summary_dir", default="figures/celeba/independence")
+    prs = sub.add_parser("pairs", help="step 2 figure data: per-image joint and product probabilities of pairs")
+    prs.add_argument("--names", default="celeba_aug,ci_aug", help="classifier runs (real, control)")
+    prs.add_argument("--heads", default="sample1000")
+    prs.add_argument("--ts", default="0.2,0.4,0.6,0.8,0.9,1.0")
+    prs.add_argument("--pairs", default="17-28,27-31", help="attribute pairs, e.g. Gray_Hair-Receding_Hairline")
+    prs.add_argument("--data", default="data/celeba/celeba64.npz")
+    prs.add_argument("--out_dir", default="results/celeba/independence/pairs")
     args = ap.parse_args()
     if args.cmd == "labels":
         run_labels(args)
+    elif args.cmd == "pairs":
+        run_pairs(args)
     else:
         run_classifiers(args)
 

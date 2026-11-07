@@ -111,3 +111,25 @@ def test_evaluate_t_sums_match_direct_computation():
                 assert n[s, c] == (cells[:, s] == c).sum()
                 if n[s, c] > 0:
                     assert torch.isclose(a["pos_sum"].reshape(len(subs), -1)[s, c] / n[s, c], gap[s, c], atol=1e-5)
+
+
+def test_pair_log_probs_match_direct_computation():
+    import torch
+    import torch.nn as nn
+    from celebaflow.classifier import HeadLayout, log_probs, product_cell_log_probs
+    from celebaflow.independence import pair_log_probs
+
+    lay = HeadLayout({2: np.array([[0, 1], [2, 3]])})
+    fixed = torch.randn(lay.n_logits, generator=torch.Generator().manual_seed(0))
+
+    class Stub(nn.Module):
+        def forward(self, x):
+            return fixed.expand(len(x), -1)
+
+    x1 = torch.zeros(3, 3, 64, 64, dtype=torch.uint8)
+    joint, prod = pair_log_probs(Stub(), lay, x1, torch.zeros(3, 3, 64, 64), 0.5, (2, 3), batch=2, dev="cpu")
+    s_lp, j_lp = log_probs(fixed[None], lay)
+    assert joint.shape == prod.shape == (3, 4)
+    assert torch.allclose(joint[0], j_lp[2][0, 1], atol=1e-5)
+    assert torch.allclose(prod[0], product_cell_log_probs(s_lp, np.array([[2, 3]]))[0, 0], atol=1e-5)
+    assert torch.allclose(joint.exp().sum(1), torch.ones(3), atol=1e-5)

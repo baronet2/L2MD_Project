@@ -74,3 +74,20 @@ def test_classifier_performance(tmp_path):
                                     "single_majority_acc": 0.8, "k2": k, "k3": k, "k4": k} for t in TS}
     P.plot_classifier_performance(acc, tmp_path / "f.png")
     assert written(tmp_path / "f.png")
+
+
+def pair_probs(seed, n=50):
+    rng = np.random.default_rng(seed)
+    logits = rng.normal(size=(len(TS), 2, n, 4))
+    lp = logits - np.log(np.exp(logits).sum(-1, keepdims=True))
+    return {"joint": lp, "prod": lp + rng.normal(0, 0.1, lp.shape), "ts": np.array(TS), "pairs": np.array([[0, 1], [2, 3]])}
+
+
+def test_pair_figures(tmp_path):
+    names = [f"attr{i}" for i in range(40)]
+    x1 = torch.randint(0, 255, (50, 3, 64, 64), dtype=torch.uint8)
+    attrs = torch.zeros(50, 40, dtype=torch.bool)
+    attrs[:10, :4] = True
+    P.plot_pair_examples(pair_probs(0), x1, attrs, torch.randn(50, 3, 64, 64), names, tmp_path / "ex.png")
+    P.plot_pair_scatter(pair_probs(0), pair_probs(1), names, 1, tmp_path / "sc.png")
+    assert written(tmp_path / "ex.png") and written(tmp_path / "sc.png")

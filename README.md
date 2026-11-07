@@ -136,3 +136,8 @@ balanced design, joint vs product hit rate at the same w (KID within 0.004): Gra
 the 4-attribute group 0.86 vs 0.79 (w = 20), the independent pair Pointy_Nose+Smiling 0.66 vs 0.65 (w = 8).
 The natural design shows gaps ≤ 0.03. The separate design is undertrained (hit rate ≤ 0.12 on the dependent
 groups) and favours the joint even on the independent pair, so it does not isolate dependence.
+
+Design (c) is dropped from further runs. Its product sums k + 1 separately trained networks while its joint uses
+2, so the unconditional fields don't match (`fig7_uncond_mismatch.png`). That mismatch can favour one method
+whatever the labels' dependence: in the pilot it favoured the joint even on the independent pair. Its pilot
+results stay in `figures/celeba/step3/` as the record.

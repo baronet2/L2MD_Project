@@ -6,6 +6,7 @@ Ethan's composition rerun over three training seeds. Reads saved tables only; th
 import argparse
 import json
 import math
+import re
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -107,7 +108,8 @@ def repro_table(repro_dir):
     rows = []
     for path in sorted(Path(repro_dir).glob("*/results.json")):
         name = path.parent.name
-        run, seed = (name.rsplit("_s", 1) if "_s" in name.rsplit("_pj", 1)[1] else (name, "0"))
+        m = re.fullmatch(r"(.*_pj[\d.]+)(?:_s(\d+))?", name)              # <run>[_s<seed>], seed 0 if absent
+        run, seed = m.group(1), m.group(2) or "0"
         for method, pts in repro_curves(json.load(open(path))).items():
             rows += [{"run": run, "seed": int(seed), "method": method, "w": w, "kid": k, "hit": h} for k, h, w in pts]
     return pd.DataFrame(rows)
@@ -140,7 +142,7 @@ def repro_paired(table):
     d = pd.DataFrame({"hit_diff": wide["hit"]["joint"] - wide["hit"]["product"],
                       "kid_diff": wide["kid"]["joint"] - wide["kid"]["product"]}).reset_index()
     return d.groupby(["run", "w"]).agg(
-        n_seeds=("seed", "size"), hit_diff_mean=("hit_diff", "mean"), hit_diff_min=("hit_diff", "min"),
+        n_seeds=("hit_diff", "count"), hit_diff_mean=("hit_diff", "mean"), hit_diff_min=("hit_diff", "min"),
         hit_diff_max=("hit_diff", "max"), kid_diff_mean=("kid_diff", "mean"),
         joint_lower_kid=("kid_diff", lambda x: int((x < 0).sum()))).round(4)
 
@@ -157,7 +159,7 @@ def main():
     pd.set_option("display.width", 250, "display.max_rows", 500)
     full = Path(args.full)
 
-    if (full / "eval").exists():
+    if list((full / "eval").glob("*/cells.csv")):            # an eval job may not have written any yet
         cells = load_cells(full / "eval")
         cells.to_csv(out / "cells.csv", index=False)
         for d in set(cells.design):

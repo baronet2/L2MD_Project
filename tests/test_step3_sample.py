@@ -61,3 +61,7 @@ def test_fixed_noise_reproducible():
     assert torch.equal(fixed_noise(4, seed=0), fixed_noise(4, seed=0))
     assert not torch.equal(fixed_noise(4, seed=0), fixed_noise(4, seed=1))
     assert fixed_noise(4).shape == (4, 3, 64, 64)
+
+
+def test_fixed_noise_prefix():
+    assert torch.equal(fixed_noise(20), fixed_noise(100)[:20])

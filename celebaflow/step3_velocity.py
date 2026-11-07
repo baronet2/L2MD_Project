@@ -64,14 +64,14 @@ def field_stats(joint, singles):
 
 @torch.no_grad()
 def trajectory_stats(model, literals, method, w, x0, n_steps=100):
-    """Euler-integrate v = M(∅) + w·(J or P) from x0, recording field_stats at every step."""
+    """Euler-integrate v = M(∅) + w·(J or P) from x0, recording field_stats at every step. Returns (rows, x at t = 1)."""
     rows, x, dt = [], x0.clone(), 1.0 / n_steps
     for i in range(n_steps):
         t = i * dt
         v0, joint, singles = guidance_fields(model, literals, x, t)
         rows.append({"t": t, "method": method, "w": w, **field_stats(joint, singles)})
         x = x + dt * (v0 + w * (joint if method == "joint" else sum(singles)))
-    return rows
+    return rows, x
 
 
 def main():
@@ -96,7 +96,7 @@ def main():
         for method in ("product", "joint"):
             for w in (float(w) for w in args.ws.split(",")):
                 rows += [{"design": args.design, "group": g.name, "kind": g.kind, "k": g.k, **r}
-                         for r in trajectory_stats(model, lits, method, w, x0, args.n_steps)]
+                         for r in trajectory_stats(model, lits, method, w, x0, args.n_steps)[0]]
         print(g.name, json.dumps(rows[-1]), flush=True)
         pd.DataFrame(rows).to_csv(out, index=False)
 

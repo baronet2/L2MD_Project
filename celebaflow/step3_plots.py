@@ -5,6 +5,7 @@
 The printed tables are the evidence; these figures are for reading them.
 """
 import argparse
+import json
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -162,6 +163,38 @@ def plot_switch(cells, out):
     _save(fig, out)
 
 
+def repro_curves(results):
+    """{method: (kid, hit rate, w) per w} from a composition.py results.json."""
+    curves = {}
+    for name, r in results["results"].items():
+        for method, prefix in (("product", "naive A+B"), ("joint", "direct y={A,B}")):
+            if name.startswith(prefix):
+                w = float(name.split("w=")[1].rstrip(")"))
+                curves.setdefault(method, []).append((r["kid_vs_real_AB"], r["categories"]["A & B"], w))
+    return {m: sorted(c, key=lambda p: p[2]) for m, c in curves.items()}
+
+
+def plot_repro(runs, out):
+    """runs: [(title, ours results.json, Ethan's results.json)]. Hit rate vs KID; ours solid, Ethan's dashed."""
+    fig, axes = plt.subplots(1, len(runs), figsize=(2.8 * len(runs), 2.6), squeeze=False)
+    for ax, (title, ours, ethan) in zip(axes[0], runs):
+        for results, ls, alpha in ((ethan, "--", 0.5), (ours, "-", 1.0)):
+            for method, pts in repro_curves(results).items():
+                kid_, hit, w = zip(*pts)
+                ax.plot(kid_, hit, ls, marker="o", ms=3, lw=1.5, color=METHODS[method], alpha=alpha)
+                if ls == "-":
+                    for k, h, ww in pts:
+                        ax.annotate(f"{ww:g}", (k, h), fontsize=6, color=MUTED, xytext=(2, -7),
+                                    textcoords="offset points")
+        ax.set_title(title, fontsize=8)
+        ax.set_xlabel("KID vs real A&B images")
+    axes[0, 0].set_ylabel("fraction judged A & B")
+    handles = [plt.Line2D([], [], color=c, lw=1.5, label=m) for m, c in METHODS.items()]
+    handles += [plt.Line2D([], [], color=MUTED, ls=ls, label=l) for ls, l in (("-", "rerun"), ("--", "Ethan"))]
+    axes[0, 0].legend(handles=handles, fontsize=6, loc="lower right")
+    _save(fig, out)
+
+
 def plot_grid(grids, name, names, out, n=8):
     """Rows: real, each single attribute, product, joint; columns: w. Same noise in every row."""
     ws = sorted({k.split("_w")[1] for k in grids if "_w" in k}, key=float)
@@ -210,6 +243,12 @@ def main():
     switch = Path(args.eval).parent / "switch" / "cells.csv"
     if switch.exists():
         plot_switch(pd.read_csv(switch), out / "fig8_switch.png")
+    repro = Path("figures/celeba/ethan_repro")
+    runs = sorted(p.parent.name for p in repro.glob("*/results.json"))
+    if runs:
+        load = lambda p: json.load(open(p))
+        plot_repro([(n.replace("_bal_pj", ", balanced, pj "), load(repro / n / "results.json"),
+                     load(f"figures/celeba/{n}/results.json")) for n in runs], repro / "hit_vs_kid.png")
     for d in DESIGNS:
         for path in sorted((Path(args.eval) / d / "grids").glob("*.pt")):
             (out / "fig4_grids").mkdir(exist_ok=True)

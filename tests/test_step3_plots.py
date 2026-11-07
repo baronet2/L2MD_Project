@@ -64,3 +64,11 @@ def test_switch(tmp_path):
             for tau in taus]
     P.plot_switch(pd.DataFrame(rows), tmp_path / "s.png")
     assert written(tmp_path / "s.png")
+
+
+def test_repro(tmp_path):
+    res = {"results": {f"{m} (w={w})": {"kid_vs_real_AB": 0.01 * w, "categories": {"A & B": 0.2 * w}}
+                       for m in ("naive A+B", "direct y={A,B}") for w in (1, 2, 4)} | {"uncond": {}}}
+    assert P.repro_curves(res)["joint"] == [(0.01, 0.2, 1.0), (0.02, 0.4, 2.0), (0.04, 0.8, 4.0)]
+    P.plot_repro([("a", res, res), ("b", res, res)], tmp_path / "r.png")
+    assert written(tmp_path / "r.png")

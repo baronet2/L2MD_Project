@@ -89,3 +89,44 @@ sbatch $J --cpus-per-task=2 --mem=16G --time=01:00:00 slurm/run.sh python -u -m 
 ```
 
 Tests: `srun --account=torch_pr_352_courant --cpus-per-task=2 --mem=8G --time=00:20:00 slurm/run.sh python -m pytest -q tests/`
+
+## Results: steps 1–2
+
+Numbers below are copied from `figures/celeba/independence/step1_summary.json` and `step2_<run>.json`.
+
+**Step 1: labels are dependent across faces (train split, 162,770 images, groups with ≥ 100 images).**
+Lift = log P(S) − Σₐ log P(a) from label counts.
+
+| group size k | groups | median \|lift\| | 90th pct \|lift\| | \|lift\| > 2 SE | \|lift\| > log 2 |
+|---|---|---|---|---|---|
+| 2 | 3,067 | 0.07 | 0.65 | 89% | 9% |
+| 3 | 72,819 | 0.21 | 1.14 | 94% | 20% |
+| 4 | 1,184,659 | 0.35 | 1.41 | 95% | 29% |
+
+**Step 2: does the joint classifier output predict the true label cell better than the product of single
+outputs?** Per attribute subset, Δ = mean over test images of log p(S|x_t) − Σₐ log p(a|x_t), at the true cell;
+"joint better" = bootstrap 95% CI of Δ above 0 (no multiple-testing correction). `celeba_aug` is trained on the
+real labels; `ci_aug` (control) on labels resampled independently per attribute from the t = 1 classifier, so
+they are independent given the clean image by construction. t = 0 is noise, t = 1 the clean image.
+
+| k | t | subsets | joint better, real | joint better, control | product better, real | product better, control | median Δ, real | median Δ, control |
+|---|---|---|---|---|---|---|---|---|
+| 2 | 0.2 | 780 | 80% | 77% | 0.1% | 0.3% | 0.0021 | 0.0018 |
+| 2 | 1.0 | 780 | 13% | 2% | 71% | 80% | −0.0014 | −0.0012 |
+| 3 | 0.2 | 1000 | 97% | 96% | 0% | 0% | 0.0092 | 0.0079 |
+| 3 | 1.0 | 1000 | 19% | 0.6% | 53% | 79% | −0.0013 | −0.0019 |
+| 4 | 0.2 | 1000 | 99.8% | 99.8% | 0% | 0% | 0.021 | 0.017 |
+| 4 | 1.0 | 1000 | 27% | 0.4% | 35% | 85% | −0.0004 | −0.0030 |
+
+Reading: at high noise (t = 0.2) the joint output wins on almost every subset, and the control wins as often,
+so this dependence comes from the noise itself: labels independent given the clean face are still dependent given
+x_t. On clean images the joint wins on 13–27% of subsets with real labels against 0.4–2% for the control, so a
+small part of the dependence survives given the clean face. The average gains are small (median Δ ≤ 0.02);
+`aug/fig18` relates the per-group gap to the count lift and `aug/fig15`–`fig17` show per-image log-probs and
+guidance gradients.
+
+**Step 3 pilot** (`figures/celeba/step3/`, 500 samples per cell, one seed, 3 groups; hit-rate SE ≈ 0.02):
+balanced design, joint vs product hit rate at the same w (KID within 0.004): Gray_Hair+Receding_Hairline 0.78 vs 0.69 (w = 8),
+the 4-attribute group 0.86 vs 0.79 (w = 20), the independent pair Pointy_Nose+Smiling 0.66 vs 0.65 (w = 8).
+The natural design shows gaps ≤ 0.03. The separate design is undertrained (hit rate ≤ 0.12 on the dependent
+groups) and favours the joint even on the independent pair, so it does not isolate dependence.

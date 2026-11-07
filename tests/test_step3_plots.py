@@ -56,3 +56,11 @@ def test_grid(tmp_path):
         grids.update({f"product_w{w}": img(), f"joint_w{w}": img(), f"single3_w{w}": img(), f"single7_w{w}": img()})
     P.plot_grid(grids, "A=1|B=0", P.attr_names(GROUPS), tmp_path / "g.png")
     assert written(tmp_path / "g.png")
+
+
+def test_switch(tmp_path):
+    rows = [{"group": g, "w": 8.0, "schedule": s, "tau": tau, "hit_rate": 0.5 + 0.1 * tau}
+            for g in ("A=1|B=0", "C=1|D=1") for s, taus in (("joint_early", (0.0, 0.5, 1.0)), ("joint_late", (0.5,)))
+            for tau in taus]
+    P.plot_switch(pd.DataFrame(rows), tmp_path / "s.png")
+    assert written(tmp_path / "s.png")

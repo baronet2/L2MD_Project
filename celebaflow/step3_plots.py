@@ -137,6 +137,31 @@ def plot_uncond_mismatch(path, names, out):
     _save(fig, out)
 
 
+def plot_switch(cells, out):
+    """Hit rate vs switch time tau: joint guidance for t < tau then product (joint early), or the reverse."""
+    groups = list(dict.fromkeys(cells.group))
+    fig, axes = plt.subplots(1, len(groups), figsize=(2.8 * len(groups), 2.5), squeeze=False)
+    for ax, g in zip(axes[0], groups):
+        rows = cells[cells.group == g]
+        pure = rows[rows.schedule == "joint_early"].set_index("tau").hit_rate
+        ax.axhline(pure[1.0], color=BLUE, lw=0.8, ls=":")
+        ax.axhline(pure[0.0], color=ORANGE, lw=0.8, ls=":")
+        for schedule, color, label in (("joint_early", BLUE, "joint for t < τ, then product"),
+                                       ("joint_late", ORANGE, "product for t < τ, then joint")):
+            r = rows[rows.schedule == schedule]
+            r = r[(r.tau > 0) & (r.tau < 1)].sort_values("tau")
+            ax.plot(r.tau, r.hit_rate, "-o", color=color, lw=1.5, ms=3, label=label)
+        lo, hi = ax.get_ylim()
+        pad = max(0.0, 0.12 - (hi - lo)) / 2            # same minimum y span in every panel, so noise looks small
+        ax.set_ylim(lo - pad, hi + pad)
+        ax.set_xlabel("switch time τ (0 = noise, 1 = data)")
+        ax.set_title(f"{group_label(g)}\n(w = {rows.w.iloc[0]:g})", fontsize=8)
+    axes[0, 0].set_ylabel("hit rate")
+    axes[0, 0].legend(fontsize=6, loc="lower right")
+    fig.text(0.99, 0.01, "dotted: pure joint (blue), pure product (orange)", fontsize=6, color=MUTED, ha="right")
+    _save(fig, out)
+
+
 def plot_grid(grids, name, names, out, n=8):
     """Rows: real, each single attribute, product, joint; columns: w. Same noise in every row."""
     ws = sorted({k.split("_w")[1] for k in grids if "_w" in k}, key=float)
@@ -182,6 +207,9 @@ def main():
     plot_velocity_gap(args.eval, out / "fig5_velocity_gap.png")
     plot_uncond_mismatch(Path(args.eval) / "separate" / "uncond_mismatch.csv", names,
                          out / "fig7_uncond_mismatch.png")
+    switch = Path(args.eval).parent / "switch" / "cells.csv"
+    if switch.exists():
+        plot_switch(pd.read_csv(switch), out / "fig8_switch.png")
     for d in DESIGNS:
         for path in sorted((Path(args.eval) / d / "grids").glob("*.pt")):
             (out / "fig4_grids").mkdir(exist_ok=True)

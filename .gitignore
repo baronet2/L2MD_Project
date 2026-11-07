@@ -8,3 +8,4 @@ runs/celeba/**/*.pt
 runs/celeba/*.pt
 /data
 /results
+.ipynb_checkpoints/

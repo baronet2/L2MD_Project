@@ -145,17 +145,32 @@ def evaluate_t(net, layout, x1, attrs, x0, t, batch=500, dev="cuda"):
 
 
 @torch.no_grad()
-def pair_log_probs(net, layout, x1, x0, t, pair, batch=500, dev="cuda"):
-    """Per image, log p(cell | x_t) of one attribute pair's 4 cells (bit i = attribute pair[i]) from the joint
-    output and from the product of the single outputs: two (N, 4) tensors."""
-    s = [tuple(p) for p in layout.subsets[2]].index(tuple(pair))
+def subset_log_probs(net, layout, x1, x0, t, subset, batch=500, dev="cuda"):
+    """Per image, log p(cell | x_t) of one attribute subset's 2^k cells (bit i = attribute subset[i]) from the
+    joint output and from the product of the single outputs: two (N, 2^k) tensors."""
+    k = len(subset)
+    s = [tuple(p) for p in layout.subsets[k]].index(tuple(subset))
     joint, prod = [], []
     for i in range(0, len(x1), batch):
         xb = noisy(to_float(x1[i:i + batch].to(dev)), t, x0[i:i + batch].to(dev))
         single_lp, joint_lp = log_probs(net(xb), layout)
-        joint.append(joint_lp[2][:, s].cpu())
-        prod.append(product_cell_log_probs(single_lp, np.array([pair]))[:, 0].cpu())
+        joint.append(joint_lp[k][:, s].cpu())
+        prod.append(product_cell_log_probs(single_lp, np.array([subset]))[:, 0].cpu())
     return torch.cat(joint), torch.cat(prod)
+
+
+def pick_subsets(table, heads, n_per_k, min_n=1000):
+    """Subsets for the per-subset figures, chosen from the training-label table only, never from test results.
+    Strength of a subset = max |log lift| over its cells with >= min_n training images. Per size k with
+    n_per_k[k] = (n_dep, n_ind): the n_dep strongest ("dependent"), then the n_ind weakest ("independent")."""
+    out = []
+    for k, (n_dep, n_ind) in n_per_k.items():
+        with_head = {"-".join(map(str, s)) for s in heads[k]}
+        t = table[(table.k == k) & (table.n >= min_n) & table.subset.isin(with_head)]
+        strength = t.assign(a=t.log_lift.abs()).groupby("subset").a.max().sort_values()
+        for kind, names in (("dependent", strength.index[::-1][:n_dep]), ("independent", strength.index[:n_ind])):
+            out += [(tuple(int(a) for a in s.split("-")), kind) for s in names]
+    return out
 
 
 def run_pairs(args):
@@ -171,10 +186,37 @@ def run_pairs(args):
         for i, t in enumerate(ts):
             net, layout, _ = load_checkpoint(RUNS / name / f"{model_key(t, args.heads)}.pt")
             for j, pair in enumerate(pairs):
-                jl, pl = pair_log_probs(net, layout, x1, x0, t, pair)
+                jl, pl = subset_log_probs(net, layout, x1, x0, t, pair)
                 joint[i, j], prod[i, j] = jl.numpy(), pl.numpy()
         np.savez(out / f"{name}.npz", joint=joint, prod=prod, ts=np.array(ts), pairs=np.array(pairs))
         print("wrote", out / f"{name}.npz", flush=True)
+
+
+def run_subsets(args):
+    """Picks the per-subset figure subsets (pick_subsets) and saves, for each, joint and product log-probs of
+    every cell on every test image at each t, plus each image's true cell."""
+    x1, attrs, x0 = load_test(args.data, seed=0)
+    ts = [float(t) for t in args.ts.split(",")]
+    _, layout, _ = load_checkpoint(RUNS / args.name / f"{model_key(1.0, args.heads)}.pt")
+    picked = pick_subsets(pd.read_csv(args.table), layout.subsets, {2: (2, 1), 3: (2, 1), 4: (2, 2)})
+    arrays = {"ts": np.array(ts), "subsets": np.array(["-".join(map(str, s)) for s, _ in picked]),
+              "kinds": np.array([kind for _, kind in picked])}
+    for j, (subset, _) in enumerate(picked):
+        arrays[f"cell_{j}"] = cell_index(attrs[:, torch.as_tensor(subset, device=attrs.device)]).cpu().numpy()
+    for i, t in enumerate(ts):
+        net, layout, _ = load_checkpoint(RUNS / args.name / f"{model_key(t, args.heads)}.pt")
+        for j, (subset, kind) in enumerate(picked):
+            jl, pl = subset_log_probs(net, layout, x1, x0, t, subset)
+            for key, lp in (("joint", jl), ("prod", pl)):
+                arrays.setdefault(f"{key}_{j}", np.zeros((len(ts), *lp.shape), np.float32))[i] = lp.numpy()
+            cell = torch.from_numpy(arrays[f"cell_{j}"])
+            acc = [float((lp.argmax(1) == cell).float().mean()) for lp in (jl, pl)]
+            print(f"t={t} {kind:11s} {arrays['subsets'][j]:12s} exact acc joint {acc[0]:.4f} product {acc[1]:.4f}",
+                  flush=True)
+    out = Path(args.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    np.savez(out / f"{args.name}.npz", **arrays)
+    print("wrote", out / f"{args.name}.npz", flush=True)
 
 
 def evaluate(name, heads, table, ts, data, labels_test=None, seed=0):
@@ -302,6 +344,13 @@ def main():
     clf.add_argument("--labels_test", help="(n_test, 40) bool .npy replacing the CelebA test labels (control)")
     clf.add_argument("--out_dir", default="results/celeba/independence")
     clf.add_argument("--summary_dir", default="figures/celeba/independence")
+    sbs = sub.add_parser("subsets", help="step 2 figure data: per-image joint and product probabilities, 10 subsets")
+    sbs.add_argument("--name", default="celeba_aug")
+    sbs.add_argument("--heads", default="sample1000")
+    sbs.add_argument("--ts", default="0.2,0.4,0.6,0.8,0.9,1.0")
+    sbs.add_argument("--table", default="results/celeba/independence/label_table.csv.gz")
+    sbs.add_argument("--data", default="data/celeba/celeba64.npz")
+    sbs.add_argument("--out_dir", default="results/celeba/independence/subsets")
     prs = sub.add_parser("pairs", help="step 2 figure data: per-image joint and product probabilities of pairs")
     prs.add_argument("--names", default="celeba_aug,ci_aug", help="classifier runs (real, control)")
     prs.add_argument("--heads", default="sample1000")
@@ -312,6 +361,8 @@ def main():
     args = ap.parse_args()
     if args.cmd == "labels":
         run_labels(args)
+    elif args.cmd == "subsets":
+        run_subsets(args)
     elif args.cmd == "pairs":
         run_pairs(args)
     else:

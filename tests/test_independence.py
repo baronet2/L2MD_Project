@@ -113,13 +113,13 @@ def test_evaluate_t_sums_match_direct_computation():
                     assert torch.isclose(a["pos_sum"].reshape(len(subs), -1)[s, c] / n[s, c], gap[s, c], atol=1e-5)
 
 
-def test_pair_log_probs_match_direct_computation():
+def test_subset_log_probs_match_direct_computation():
     import torch
     import torch.nn as nn
     from celebaflow.classifier import HeadLayout, log_probs, product_cell_log_probs
-    from celebaflow.independence import pair_log_probs
+    from celebaflow.independence import subset_log_probs
 
-    lay = HeadLayout({2: np.array([[0, 1], [2, 3]])})
+    lay = HeadLayout({2: np.array([[0, 1], [2, 3]]), 3: np.array([[1, 4, 5]])})
     fixed = torch.randn(lay.n_logits, generator=torch.Generator().manual_seed(0))
 
     class Stub(nn.Module):
@@ -127,9 +127,23 @@ def test_pair_log_probs_match_direct_computation():
             return fixed.expand(len(x), -1)
 
     x1 = torch.zeros(3, 3, 64, 64, dtype=torch.uint8)
-    joint, prod = pair_log_probs(Stub(), lay, x1, torch.zeros(3, 3, 64, 64), 0.5, (2, 3), batch=2, dev="cpu")
+    joint, prod = subset_log_probs(Stub(), lay, x1, torch.zeros(3, 3, 64, 64), 0.5, (2, 3), batch=2, dev="cpu")
     s_lp, j_lp = log_probs(fixed[None], lay)
     assert joint.shape == prod.shape == (3, 4)
     assert torch.allclose(joint[0], j_lp[2][0, 1], atol=1e-5)
     assert torch.allclose(prod[0], product_cell_log_probs(s_lp, np.array([[2, 3]]))[0, 0], atol=1e-5)
     assert torch.allclose(joint.exp().sum(1), torch.ones(3), atol=1e-5)
+    joint3, prod3 = subset_log_probs(Stub(), lay, x1, torch.zeros(3, 3, 64, 64), 0.5, (1, 4, 5), dev="cpu")
+    assert joint3.shape == (3, 8) and torch.allclose(joint3[0], j_lp[3][0, 0], atol=1e-5)
+    assert torch.allclose(prod3[0], product_cell_log_probs(s_lp, np.array([[1, 4, 5]]))[0, 0], atol=1e-5)
+
+
+def test_pick_subsets_rule():
+    import pandas as pd
+    from celebaflow.independence import pick_subsets
+    table = pd.DataFrame({"k": [2, 2, 2, 2, 3, 3, 3], "subset": ["0-1", "0-1", "2-3", "4-5", "0-1-2", "3-4-5", "1-2-3"],
+                          "n": [5000] * 7, "log_lift": [0.1, -2.0, 0.01, 1.0, 1.5, 0.02, 0.5]})
+    heads = {2: np.array([[0, 1], [2, 3], [4, 5]]), 3: np.array([[0, 1, 2], [3, 4, 5]])}
+    picked = pick_subsets(table, heads, {2: (2, 1), 3: (1, 1)})
+    assert picked == [((0, 1), "dependent"), ((4, 5), "dependent"), ((2, 3), "independent"),
+                      ((0, 1, 2), "dependent"), ((3, 4, 5), "independent")]

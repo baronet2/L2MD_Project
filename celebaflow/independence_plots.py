@@ -245,6 +245,99 @@ def plot_pair_scatter(real, control, attr_names, j, out, lo=-5):
     _save(fig, out)
 
 
+def subset_title(subset, attr_names, cell=None):
+    """'Gray_Hair, Receding_Hairline', or with a cell 'Gray_Hair=1, Receding_Hairline=0'."""
+    attrs = [int(a) for a in str(subset).split("-")]
+    if cell is None:
+        return ", ".join(attr_names[a] for a in attrs)
+    return ", ".join(f"{attr_names[a]}={(int(cell) >> i) & 1}" for i, a in enumerate(attrs))
+
+
+def exact_accuracy(lp, cell):
+    """lp (T, N, 2^k) log-probs, cell (N,) true cells -> (T,) fraction of images whose most likely cell is right."""
+    return (lp.argmax(-1) == cell[None]).mean(-1)
+
+
+def plot_joint_vs_product_aggregate(acc, by_subset, out):
+    """All subsets with a joint output, per size k: exact-pattern accuracy (validation) and mean held-out
+    log-loss (test) of the joint output and of the product, vs noise level t."""
+    rows = sorted(((float(key[1:4]), m) for key, m in acc.items()), key=lambda r: r[0])
+    ts = [t for t, _ in rows]
+    fig, axes = plt.subplots(2, 3, figsize=(9.6, 5.6), sharex=True, squeeze=False)
+    for c, k in enumerate((2, 3, 4)):
+        ax = axes[0, c]
+        ax.plot(ts, [100 * m[f"k{k}"]["joint_acc"] for _, m in rows], color=BLUE, lw=2, marker="o", ms=5,
+                label="joint output")
+        ax.plot(ts, [100 * m[f"k{k}"]["product_acc"] for _, m in rows], color=ORANGE, lw=2, marker="o", ms=5,
+                ls="--", label="product of single outputs")
+        ax.set_title(f"subsets of {k} attributes")
+        g = by_subset[by_subset.k == k].groupby("t")
+        ax = axes[1, c]
+        ax.plot(g.nll_joint.mean(), color=BLUE, lw=2, marker="o", ms=5)
+        ax.plot(g.nll_prod.mean(), color=ORANGE, lw=2, marker="o", ms=5, ls="--")
+        ax.set_xlabel("t  (0 = noise, 1 = image)")
+    axes[0, 0].set_ylabel("exact-pattern accuracy, %\n(validation)")
+    axes[1, 0].set_ylabel("log-loss of true pattern, nats\n(test, lower is better)")
+    axes[0, 1].legend(fontsize=8, ncol=2, loc="lower center", bbox_to_anchor=(0.5, 1.12))
+    _save(fig, out)
+
+
+def plot_subset_accuracy(d, attr_names, out):
+    """One panel per chosen subset: exact-pattern accuracy on the test images of the joint output and of the
+    product, vs noise level t."""
+    ts, n = d["ts"], len(d["subsets"])
+    fig, axes = plt.subplots(2, (n + 1) // 2, figsize=(3.0 * ((n + 1) // 2), 7.6), sharex=True, squeeze=False)
+    for j, ax in enumerate(axes.flat):
+        if j >= n:
+            ax.set_visible(False)
+            continue
+        ax.plot(ts, 100 * exact_accuracy(d[f"joint_{j}"], d[f"cell_{j}"]), color=BLUE, lw=2, marker="o", ms=5,
+                label="joint output")
+        ax.plot(ts, 100 * exact_accuracy(d[f"prod_{j}"], d[f"cell_{j}"]), color=ORANGE, lw=2, marker="o", ms=5,
+                ls="--", label="product of single outputs")
+        title = subset_title(d["subsets"][j], attr_names).replace(", ", "\n")
+        ax.set_title(f"{title}\n({d['kinds'][j]})", fontsize=8)
+        if j >= (n + 1) // 2:
+            ax.set_xlabel("t")
+        if j % ((n + 1) // 2) == 0:
+            ax.set_ylabel("exact-pattern accuracy, %")
+    fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="upper center", ncol=2, fontsize=9)
+    fig.tight_layout(rect=(0, 0, 1, 0.95), h_pad=2.5)
+    fig.savefig(out)
+    plt.close(fig)
+
+
+def plot_subset_examples(d, x1, x0, attr_names, out):
+    """One test image per chosen subset (rows) at each noise level (columns), each with the probability of the
+    image's true pattern from the joint output (J) and from the product (P). The image is a typical one: the
+    median over test images of the gap |log J - log P| at the true pattern, averaged over t."""
+    ts, n = d["ts"], len(d["subsets"])
+    fig, axes = plt.subplots(n, len(ts), figsize=(1.35 * len(ts) + 2.6, 1.75 * n), squeeze=False)
+    for j in range(n):
+        cell = d[f"cell_{j}"]
+        lj = np.take_along_axis(d[f"joint_{j}"], cell[None, :, None], -1)[..., 0]          # (T, N)
+        lp = np.take_along_axis(d[f"prod_{j}"], cell[None, :, None], -1)[..., 0]
+        gap = np.abs(lj - lp).mean(0)
+        i = int(np.argsort(gap)[len(gap) // 2])
+        for c, t in enumerate(ts):
+            ax = axes[j, c]
+            img = noisy(to_float(x1[i:i + 1]), float(t), x0[i:i + 1]).clamp(-1, 1)[0]
+            ax.imshow(((img + 1) / 2).permute(1, 2, 0).numpy())
+            ax.set_xticks([])
+            ax.set_yticks([])
+            ax.grid(False)
+            ax.set_xlabel(f"J {np.exp(lj[c, i]):.2f}   P {np.exp(lp[c, i]):.2f}", fontsize=7.5)
+            if j == 0:
+                ax.set_title(f"t = {t:g}")
+        label = subset_title(d["subsets"][j], attr_names, cell[i]).replace(", ", "\n")
+        axes[j, 0].set_ylabel(f"{label}\n({d['kinds'][j]})", fontsize=7, rotation=0, ha="right", va="center",
+                              labelpad=6)
+    fig.tight_layout(h_pad=0.6)
+    fig.suptitle("p(true pattern | x_t):  J = joint output,  P = product of single outputs", y=1.005)
+    fig.savefig(out, bbox_inches="tight")
+    plt.close(fig)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--results", default="results/celeba/independence")
@@ -308,6 +401,17 @@ def main():
                 print(f"{names[a]} & {names[b]} {label}: median |gap| per t",
                       np.round(np.median(gap, 1), 3).tolist(), "| frac > log 2:",
                       np.round((gap > np.log(2)).mean(1), 3).tolist())
+    sub_path = res / "subsets" / f"{args.real}.npz"
+    if sub_path.exists() and real_s is not None:
+        sd = dict(np.load(sub_path))
+        names = [str(n) for n in d["attr_names"]]
+        x1, _, x0 = load_test(args.data, dev="cpu")
+        plot_joint_vs_product_aggregate(acc, real_s, out / "fig10_joint_vs_product_aggregate.png")
+        plot_subset_accuracy(sd, names, out / "fig11_subset_accuracy.png")
+        plot_subset_examples(sd, x1, x0, names, out / "fig12_subset_examples.png")
+        for j, s in enumerate(sd["subsets"]):
+            aj, ap_ = (np.round(100 * exact_accuracy(sd[f"{m}_{j}"], sd[f"cell_{j}"]), 1).tolist() for m in ("joint", "prod"))
+            print(f"{sd['kinds'][j]:11s} {subset_title(s, names)}: joint {aj} product {ap_}")
     print("wrote figures to", out)
 
 

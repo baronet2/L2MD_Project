@@ -91,3 +91,27 @@ def test_pair_figures(tmp_path):
     P.plot_pair_examples(pair_probs(0), x1, attrs, torch.randn(50, 3, 64, 64), names, tmp_path / "ex.png")
     P.plot_pair_scatter(pair_probs(0), pair_probs(1), names, 1, tmp_path / "sc.png")
     assert written(tmp_path / "ex.png") and written(tmp_path / "sc.png")
+
+
+def subset_probs(n=40):
+    rng = np.random.default_rng(0)
+    d = {"ts": np.array(TS), "subsets": np.array([f"{i}-{i + 1}" for i in range(9)] + ["1-2-3-4"]),
+         "kinds": np.array(["dependent"] * 6 + ["independent"] * 4)}
+    for j, s in enumerate(d["subsets"]):
+        k = len(s.split("-"))
+        logits = rng.normal(size=(len(TS), n, 2 ** k))
+        lp = logits - np.log(np.exp(logits).sum(-1, keepdims=True))
+        d[f"joint_{j}"], d[f"prod_{j}"] = lp, lp + rng.normal(0, 0.2, lp.shape)
+        d[f"cell_{j}"] = rng.integers(0, 2 ** k, n)
+    return d
+
+
+def test_subset_figures(tmp_path):
+    names = [f"attr{i}" for i in range(40)]
+    d = subset_probs()
+    P.plot_subset_accuracy(d, names, tmp_path / "acc.png")
+    P.plot_subset_examples(d, torch.randint(0, 255, (40, 3, 64, 64), dtype=torch.uint8), torch.randn(40, 3, 64, 64),
+                           names, tmp_path / "ex.png")
+    acc = {f"t{t:.1f}_sample1000": {f"k{k}": {"joint_acc": 0.7, "product_acc": 0.69} for k in (2, 3, 4)} for t in TS}
+    P.plot_joint_vs_product_aggregate(acc, by_subset(0).assign(nll_joint=1.0, nll_prod=1.1), tmp_path / "agg.png")
+    assert all(written(tmp_path / f) for f in ("acc.png", "ex.png", "agg.png"))

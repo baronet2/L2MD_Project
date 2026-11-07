@@ -407,20 +407,14 @@ def true_log_probs(d, j, r, ti, i):
     return singles, singles.sum(), float(d[f"joint_{j}"][r, ti, i, cell])
 
 
-def pick_example(d, j, r, ti, guard_ti, baseline_ti=None, sign=1):
-    """The test image with the largest joint - product gap at its true pattern (run r, noise index ti), or with
-    baseline_ti the largest increase of that gap from baseline_ti to ti. Only images whose true pattern gets
-    joint p >= 0.5 from run r on the clean image (guard_ti) are eligible: labels the classifier agrees with, so
-    the example is not a label error. sign=-1 picks the most negative instead (product above the joint)."""
+def pick_example(d, j, r, ti, guard_ti):
+    """The test image with the largest joint - product gap at its true pattern (run r, noise index ti). Only
+    images whose true pattern gets joint p >= 0.5 from run r on the clean image (guard_ti) are eligible: labels
+    the classifier agrees with, so the example is not a label error."""
     cell = d[f"cell_{j}"]
     bits = (cell[:, None] >> np.arange(d[f"single_{j}"].shape[-2])) & 1
-
-    def gap(t_index):
-        joint = np.take_along_axis(d[f"joint_{j}"][r, t_index], cell[:, None], 1)[:, 0]
-        prod = np.take_along_axis(d[f"single_{j}"][r, t_index], bits[..., None], 2)[..., 0].sum(1)
-        return joint - prod
-
-    score = sign * (gap(ti) if baseline_ti is None else gap(ti) - gap(baseline_ti))
+    joint = np.take_along_axis(d[f"joint_{j}"][r, ti], cell[:, None], 1)[:, 0]
+    score = joint - np.take_along_axis(d[f"single_{j}"][r, ti], bits[..., None], 2)[..., 0].sum(1)
     clean_joint = np.take_along_axis(d[f"joint_{j}"][r, guard_ti], cell[:, None], 1)[:, 0]
     return int(np.where(clean_joint >= np.log(0.5), score, -np.inf).argmax())
 

@@ -119,11 +119,17 @@ they are independent given the clean image by construction. t = 0 is noise, t = 
 | 4 | 1.0 | 1000 | 27% | 0.4% | 35% | 85% | −0.0004 | −0.0030 |
 
 Reading: at high noise (t = 0.2) the joint output wins on almost every subset, and the control wins as often,
-so this dependence comes from the noise itself: labels independent given the clean face are still dependent given
-x_t. On clean images the joint wins on 13–27% of subsets with real labels against 0.4–2% for the control, so a
-small part of the dependence survives given the clean face. The average gains are small (median Δ ≤ 0.02);
-`aug/fig18` relates the per-group gap to the count lift and `aug/fig15`–`fig17` show per-image log-probs and
-guidance gradients.
+so most of this dependence is the kind noise creates: labels independent given the clean face are still dependent
+given x_t. The measures that are not saturated are 15–25% higher with real labels (median Δ above), so not all of
+it. On clean images the joint wins on 13–27% of subsets with real labels against 0.4–2% for the control. This
+does not yet show dependence given the clean face, for two reasons. The control labels were sampled from the
+non-augmented t = 1 classifier, which fits train better than val, so the control's train labels keep some of the
+real labels' structure while its test labels do not. And a joint head can win where the single heads' errors are
+correlated, which is dependence given the network's features rather than given x. "Product better" at t = 1
+mostly measures the joint head's extra estimation error (2^k − 1 outputs per subset), not independence. All
+comparisons are one classifier seed per run; the bootstrap CIs cover test-image sampling only. The average gains
+are small (median Δ ≤ 0.02); `aug/fig18` relates the per-group gap to the count lift and `aug/fig15`–`fig17`
+show per-image log-probs and guidance gradients.
 
 **Step 3 pilot** (`figures/celeba/step3/`, 500 samples per cell, one seed, 3 groups; hit-rate SE ≈ 0.02):
 balanced design, joint vs product hit rate at the same w (KID within 0.004): Gray_Hair+Receding_Hairline 0.78 vs 0.69 (w = 8),

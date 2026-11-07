@@ -101,7 +101,7 @@ def load_design(design, step3_dir, stage1, compile=False):
         return {"cond": load(d / design / "ckpt.pt")}, None
     models = {"joint": {}, "single": {}}
     for run in sorted((d / "separate").glob("*/ckpt.pt")):
-        attrs = tuple(int(a) for a in run.parent.name.split("-"))
+        attrs = tuple(sorted(int(a) for a in run.parent.name.split("-")))     # groups.csv subsets are ascending
         model = load(run)
         if len(attrs) == 1:
             models["single"][attrs[0]] = model
@@ -118,7 +118,7 @@ def group_models(models, subset):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--design", required=True, choices=["natural", "balanced", "separate", "separate_sym"])
-    p.add_argument("--groups", default="figures/celeba/step3/groups.csv")
+    p.add_argument("--groups", default="figures/celeba/step3/groups_small.csv")
     p.add_argument("--group_ids", help="comma-separated rows of groups.csv (default: all)")
     p.add_argument("--ws", default="1,1.5,2,3,4,5,6,8,10,12,15,20")
     p.add_argument("--grid_ws", default="1,3,8")
@@ -170,9 +170,10 @@ def main():
                        "seconds": round(time.time() - t0, 1)}
                 print(json.dumps(row), flush=True)
                 pd.DataFrame([row]).to_csv(cells_path, mode="a", header=not cells_path.exists(), index=False)
-                if w in grid_ws:
-                    grids[f"{method}_w{w:g}"] = imgs[:16].cpu()
         for w in grid_ws:
+            for method in ("product", "joint"):        # regenerated so a resumed run still writes full grids
+                imgs = generate(velocity(guidance_terms(gm, lits, method), w, base), x0[:16], args.n_steps)
+                grids[f"{method}_w{w:g}"] = to_uint8(imgs).cpu()
             for a, v in lits.items():
                 imgs = generate(velocity(guidance_terms(gm, {a: v}, "product"), w, base), x0[:16], args.n_steps)
                 grids[f"single{a}_w{w:g}"] = to_uint8(imgs).cpu()
@@ -180,7 +181,7 @@ def main():
 
         gap_path = out / "velocity_gap.csv"
         if args.design == "separate_sym" or (gap_path.exists() and g.name in set(pd.read_csv(gap_path).group)):
-            continue                      # separate_sym: the diagnostics depend only on the models, as in separate
+            continue                      # separate_sym: not computed (its base differs from separate's)
         x_diag = x0[:args.n_diag]
         prod_terms, joint_terms = guidance_terms(gm, lits, "product"), guidance_terms(gm, lits, "joint")
         # v_u: the stage-1 model in (c); the conditional model's own v(0) in (a), (b), which is velocity at w = 0

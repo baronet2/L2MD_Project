@@ -121,7 +121,7 @@ def main():
                     help="redraw which labels an AB image reveals every batch (flowtoy rule) instead of fixing them")
     ap.add_argument("--clean", action="store_true", help="drop images where classifier and CelebA disagree on the pair")
     ap.add_argument("--design", choices=["natural", "balanced", "separate"], help="step-3 exposure design")
-    ap.add_argument("--groups", default="figures/celeba/step3/groups.csv", help="step 3: the evaluated groups")
+    ap.add_argument("--groups", default="figures/celeba/step3/groups_small.csv", help="step 3: the evaluated groups")
     ap.add_argument("--attrs", help="design separate: the attributes this model is conditioned on, e.g. 17,28")
     ap.add_argument("--p_uncond", type=float, default=0.1, help="step 3: fraction of fully unconditional examples")
     ap.add_argument("--device", default="cuda")

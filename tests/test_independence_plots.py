@@ -110,8 +110,44 @@ def test_subset_figures(tmp_path):
     names = [f"attr{i}" for i in range(40)]
     d = subset_probs()
     P.plot_subset_accuracy(d, names, tmp_path / "acc.png")
+    P.plot_subset_curves(d, torch.randint(0, 255, (40, 3, 64, 64), dtype=torch.uint8), torch.randn(40, 3, 64, 64),
+                         names, tmp_path / "curves.png")
+    P.plot_subset_examples(d, torch.randint(0, 255, (40, 3, 64, 64), dtype=torch.uint8), torch.randn(40, 3, 64, 64),
+                           names, tmp_path / "strong.png", strongest=True)
     P.plot_subset_examples(d, torch.randint(0, 255, (40, 3, 64, 64), dtype=torch.uint8), torch.randn(40, 3, 64, 64),
                            names, tmp_path / "ex.png")
     acc = {f"t{t:.1f}_sample1000": {f"k{k}": {"joint_acc": 0.7, "product_acc": 0.69} for k in (2, 3, 4)} for t in TS}
     P.plot_joint_vs_product_aggregate(acc, by_subset(0).assign(nll_joint=1.0, nll_prod=1.1), tmp_path / "agg.png")
-    assert all(written(tmp_path / f) for f in ("acc.png", "ex.png", "agg.png"))
+    assert all(written(tmp_path / f) for f in ("acc.png", "ex.png", "agg.png", "strong.png", "curves.png"))
+
+
+def example_data(n=30):
+    rng = np.random.default_rng(0)
+    d = {"runs": np.array(["real", "control"]), "ts": np.array([0.2, 1.0]), "subsets": np.array(["0-1", "2-3-4"])}
+    for j, s in enumerate(d["subsets"]):
+        k = len(s.split("-"))
+        lj = rng.normal(size=(2, 2, n, 2 ** k))
+        d[f"joint_{j}"] = lj - np.log(np.exp(lj).sum(-1, keepdims=True))
+        ls = rng.normal(size=(2, 2, n, k, 2))
+        d[f"single_{j}"] = ls - np.log(np.exp(ls).sum(-1, keepdims=True))
+        d[f"prod_{j}"] = np.zeros((2, 2, n, 2 ** k))
+        d[f"cell_{j}"] = rng.integers(0, 2 ** k, n)
+    return d
+
+
+def test_example_log_prob_figures(tmp_path):
+    names = [f"attr{i}" for i in range(40)]
+    x1, x0 = torch.randint(0, 255, (30, 3, 64, 64), dtype=torch.uint8), torch.randn(30, 3, 64, 64)
+    P.plot_clean_dependence(example_data(), x1, names, tmp_path / "a.png")
+    P.plot_noise_dependence(example_data(), x1, x0, names, tmp_path / "b.png")
+    assert written(tmp_path / "a.png") and written(tmp_path / "b.png")
+
+
+def test_true_log_probs_sum():
+    from celebaflow.independence_plots import true_log_probs
+    d = example_data()
+    singles, prod, joint = true_log_probs(d, 1, 0, 1, 5)
+    cell = d["cell_1"][5]
+    expect = [d["single_1"][0, 1, 5, a, (cell >> a) & 1] for a in range(3)]
+    assert np.allclose(singles, expect) and np.isclose(prod, sum(expect))
+    assert np.isclose(joint, d["joint_1"][0, 1, 5, cell])

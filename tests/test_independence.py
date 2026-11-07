@@ -127,23 +127,38 @@ def test_subset_log_probs_match_direct_computation():
             return fixed.expand(len(x), -1)
 
     x1 = torch.zeros(3, 3, 64, 64, dtype=torch.uint8)
-    joint, prod = subset_log_probs(Stub(), lay, x1, torch.zeros(3, 3, 64, 64), 0.5, (2, 3), batch=2, dev="cpu")
+    joint, prod, single = subset_log_probs(Stub(), lay, x1, torch.zeros(3, 3, 64, 64), 0.5, (2, 3), batch=2, dev="cpu")
     s_lp, j_lp = log_probs(fixed[None], lay)
     assert joint.shape == prod.shape == (3, 4)
     assert torch.allclose(joint[0], j_lp[2][0, 1], atol=1e-5)
     assert torch.allclose(prod[0], product_cell_log_probs(s_lp, np.array([[2, 3]]))[0, 0], atol=1e-5)
     assert torch.allclose(joint.exp().sum(1), torch.ones(3), atol=1e-5)
-    joint3, prod3 = subset_log_probs(Stub(), lay, x1, torch.zeros(3, 3, 64, 64), 0.5, (1, 4, 5), dev="cpu")
+    joint3, prod3, single3 = subset_log_probs(Stub(), lay, x1, torch.zeros(3, 3, 64, 64), 0.5, (1, 4, 5), dev="cpu")
     assert joint3.shape == (3, 8) and torch.allclose(joint3[0], j_lp[3][0, 0], atol=1e-5)
     assert torch.allclose(prod3[0], product_cell_log_probs(s_lp, np.array([[1, 4, 5]]))[0, 0], atol=1e-5)
+    assert single3.shape == (3, 3, 2) and torch.allclose(single3[0], s_lp[0, [1, 4, 5]], atol=1e-5)
+    # the product of a cell is the sum of the matching single log-probs (bit i = value of attribute i)
+    assert torch.allclose(prod3[:, 5], single3[:, 0, 1] + single3[:, 1, 0] + single3[:, 2, 1], atol=1e-5)
 
 
-def test_pick_subsets_rule():
+def test_pick_subsets_rule_distinct_attributes():
     import pandas as pd
     from celebaflow.independence import pick_subsets
-    table = pd.DataFrame({"k": [2, 2, 2, 2, 3, 3, 3], "subset": ["0-1", "0-1", "2-3", "4-5", "0-1-2", "3-4-5", "1-2-3"],
-                          "n": [5000] * 7, "log_lift": [0.1, -2.0, 0.01, 1.0, 1.5, 0.02, 0.5]})
-    heads = {2: np.array([[0, 1], [2, 3], [4, 5]]), 3: np.array([[0, 1, 2], [3, 4, 5]])}
+    rows = [(2, "0-1", -2.0), (2, "0-1", 0.1), (2, "0-6", 1.5), (2, "4-5", 1.0), (2, "2-3", 0.01), (2, "7-8", 0.02),
+            (3, "0-1-2", 1.5), (3, "9-10-11", 1.2), (3, "12-13-14", 0.03), (3, "15-16-17", 0.5)]
+    table = pd.DataFrame(rows, columns=["k", "subset", "log_lift"]).assign(n=5000)
+    heads = {2: np.array([[0, 1], [0, 6], [4, 5], [2, 3], [7, 8]]),
+             3: np.array([[0, 1, 2], [9, 10, 11], [12, 13, 14]])}         # 15-16-17 has no joint output
     picked = pick_subsets(table, heads, {2: (2, 1), 3: (1, 1)})
     assert picked == [((0, 1), "dependent"), ((4, 5), "dependent"), ((2, 3), "independent"),
-                      ((0, 1, 2), "dependent"), ((3, 4, 5), "independent")]
+                      ((9, 10, 11), "dependent"), ((12, 13, 14), "independent")]
+    used = [a for s, _ in picked for a in s]
+    assert len(used) == len(set(used))
+
+
+def test_pick_by_gain_distinct_attributes():
+    from celebaflow.independence import pick_by_gain
+    gains = {2: (np.array([[0, 1], [2, 3], [0, 4], [5, 6]]), np.array([0.5, 0.1, 0.9, 0.3])),
+             3: (np.array([[0, 7, 8], [9, 10, 11]]), np.array([0.8, 0.2]))}
+    picked = pick_by_gain(gains, {2: 2, 3: 1})
+    assert picked == [((0, 4), "top gain"), ((5, 6), "top gain"), ((9, 10, 11), "top gain")]

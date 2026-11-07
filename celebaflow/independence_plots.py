@@ -307,18 +307,72 @@ def plot_subset_accuracy(d, attr_names, out):
     plt.close(fig)
 
 
-def plot_subset_examples(d, x1, x0, attr_names, out):
+def fmt_p(p):
+    return f"{p:.2f}" if p >= 0.01 else f"{p:.0e}"
+
+
+def true_pattern_example(d, j, strongest):
+    """Log-probs of each image's true pattern, joint and product (T, N), and the example image: a typical one
+    (median over images of |log J - log P| averaged over t), or with strongest=True the one where the joint gives
+    the true pattern the most extra probability, max over images of mean_t (J - P) in probability. (A log ratio
+    would favour images where both are tiny, which are mostly label errors.) Only images whose true pattern gets
+    p >= 0.5 from both at the last t (clean image) are eligible, so the label is one the classifiers agree with."""
+    cell = d[f"cell_{j}"]
+    lj = np.take_along_axis(d[f"joint_{j}"], cell[None, :, None], -1)[..., 0]
+    lp = np.take_along_axis(d[f"prod_{j}"], cell[None, :, None], -1)[..., 0]
+    if strongest:
+        agrees = (lj[-1] > np.log(0.5)) & (lp[-1] > np.log(0.5))        # the clean-image classifiers back the label
+        i = int(np.where(agrees, (np.exp(lj) - np.exp(lp)).mean(0), -np.inf).argmax())
+    else:
+        gap = np.abs(lj - lp).mean(0)
+        i = int(np.argsort(gap)[len(gap) // 2])
+    return lj, lp, i
+
+
+def plot_subset_curves(d, x1, x0, attr_names, out, strongest=True):
+    """Per subset: the example test image at each noise level, and below it the probability of its true pattern
+    from the joint output and from the product, vs t (log scale)."""
+    ts, n = d["ts"], len(d["subsets"])
+    fig = plt.figure(figsize=(1.25 * len(ts) + 0.6, 2.7 * n))
+    gs = fig.add_gridspec(2 * n, len(ts), height_ratios=[1.3, 1] * n, hspace=0.75, top=0.975, bottom=0.03)
+    for j in range(n):
+        lj, lp, i = true_pattern_example(d, j, strongest)
+        for c, t in enumerate(ts):
+            ax = fig.add_subplot(gs[2 * j, c])
+            img = noisy(to_float(x1[i:i + 1]), float(t), x0[i:i + 1]).clamp(-1, 1)[0]
+            ax.imshow(((img + 1) / 2).permute(1, 2, 0).numpy())
+            ax.set_axis_off()
+            if j == 0:
+                ax.set_title(f"t = {t:g}")
+        ax = fig.add_subplot(gs[2 * j + 1, :])
+        x = np.arange(len(ts))
+        ax.plot(x, np.exp(lj[:, i]), color=BLUE, marker="o", ms=6, lw=2, label="joint output")
+        ax.plot(x, np.exp(lp[:, i]), color=ORANGE, marker="o", ms=6, lw=2, ls="--", label="product of single outputs")
+        ax.set_xlim(-0.5, len(ts) - 0.5)
+        ax.set_xticks(x, [f"{t:g}" for t in ts])
+        ax.set_yscale("log")
+        ax.set_ylim(min(1e-2, np.exp(min(lj[:, i].min(), lp[:, i].min())) / 2), 1.2)
+        ax.set_ylabel("p(true pattern)")
+        ax.set_title(subset_title(d["subsets"][j], attr_names, d[f"cell_{j}"][i]), fontsize=8)
+        if j == n - 1:
+            ax.set_xlabel("t  (0 = noise, 1 = image)")
+    which = "strongest example per subset (selected for the largest joint − product probability)" if strongest \
+        else "typical example per subset"
+    fig.legend(*ax.get_legend_handles_labels(), loc="lower center", bbox_to_anchor=(0.5, 0.995), ncol=2,
+               fontsize=9, title=which, title_fontsize=9)
+    fig.savefig(out, bbox_inches="tight")
+    plt.close(fig)
+
+
+def plot_subset_examples(d, x1, x0, attr_names, out, strongest=False):
     """One test image per chosen subset (rows) at each noise level (columns), each with the probability of the
-    image's true pattern from the joint output (J) and from the product (P). The image is a typical one: the
-    median over test images of the gap |log J - log P| at the true pattern, averaged over t."""
+    image's true pattern from the joint output (J) and from the product (P); see true_pattern_example for which
+    image."""
     ts, n = d["ts"], len(d["subsets"])
     fig, axes = plt.subplots(n, len(ts), figsize=(1.35 * len(ts) + 2.6, 1.75 * n), squeeze=False)
     for j in range(n):
+        lj, lp, i = true_pattern_example(d, j, strongest)
         cell = d[f"cell_{j}"]
-        lj = np.take_along_axis(d[f"joint_{j}"], cell[None, :, None], -1)[..., 0]          # (T, N)
-        lp = np.take_along_axis(d[f"prod_{j}"], cell[None, :, None], -1)[..., 0]
-        gap = np.abs(lj - lp).mean(0)
-        i = int(np.argsort(gap)[len(gap) // 2])
         for c, t in enumerate(ts):
             ax = axes[j, c]
             img = noisy(to_float(x1[i:i + 1]), float(t), x0[i:i + 1]).clamp(-1, 1)[0]
@@ -326,16 +380,106 @@ def plot_subset_examples(d, x1, x0, attr_names, out):
             ax.set_xticks([])
             ax.set_yticks([])
             ax.grid(False)
-            ax.set_xlabel(f"J {np.exp(lj[c, i]):.2f}   P {np.exp(lp[c, i]):.2f}", fontsize=7.5)
+            ax.set_xlabel(f"J {fmt_p(np.exp(lj[c, i]))}   P {fmt_p(np.exp(lp[c, i]))}", fontsize=7.5)
             if j == 0:
                 ax.set_title(f"t = {t:g}")
         label = subset_title(d["subsets"][j], attr_names, cell[i]).replace(", ", "\n")
         axes[j, 0].set_ylabel(f"{label}\n({d['kinds'][j]})", fontsize=7, rotation=0, ha="right", va="center",
                               labelpad=6)
     fig.tight_layout(h_pad=0.6)
-    fig.suptitle("p(true pattern | x_t):  J = joint output,  P = product of single outputs", y=1.005)
+    which = "strongest example per subset (selected for the largest J − P)" if strongest else "typical example per subset"
+    fig.suptitle(f"p(true pattern | x_t):  J = joint output,  P = product of single outputs\n{which}", y=1.01)
     fig.savefig(out, bbox_inches="tight")
     plt.close(fig)
+
+
+SINGLE_GRAY = "#a3a29e"
+
+
+def true_log_probs(d, j, r, ti, i):
+    """For subset j, run r, noise level index ti and test image i, at the image's true pattern: the single
+    outputs' log p(attribute = its value) (k,), their sum (the product's log-prob) and the joint log-prob."""
+    cell = int(d[f"cell_{j}"][i])
+    single = d[f"single_{j}"][r, ti, i]                                                  # (k, 2)
+    singles = np.array([single[a, (cell >> a) & 1] for a in range(len(single))])
+    return singles, singles.sum(), float(d[f"joint_{j}"][r, ti, i, cell])
+
+
+def pick_example(d, j, r, ti, guard_ti):
+    """The test image with the largest joint - product gap at its true pattern (run r, noise index ti), among
+    images whose true pattern gets joint p >= 0.5 from run r on the clean image (guard_ti): labels the
+    classifier agrees with, so the example is not a label error."""
+    cell = d[f"cell_{j}"]
+    joint = np.take_along_axis(d[f"joint_{j}"][r, ti], cell[:, None], 1)[:, 0]
+    single = d[f"single_{j}"][r, ti]                                                     # (N, k, 2)
+    bits = (cell[:, None] >> np.arange(single.shape[1])) & 1
+    prod = np.take_along_axis(single, bits[..., None], 2)[..., 0].sum(1)
+    clean_joint = np.take_along_axis(d[f"joint_{j}"][r, guard_ti], cell[:, None], 1)[:, 0]
+    return int(np.where(clean_joint >= np.log(0.5), joint - prod, -np.inf).argmax())
+
+
+def draw_log_probs(ax, singles, prod, joint, labels, title):
+    """Horizontal bars: each attribute's log p, their sum (product) and the joint log p, values written in."""
+    vals = list(singles) + [prod, joint]
+    names = labels + ["product (sum)", "joint"]
+    colors = [SINGLE_GRAY] * len(singles) + [ORANGE, BLUE]
+    y = np.arange(len(vals))[::-1]
+    ax.barh(y, vals, color=colors, height=0.7)
+    for yy, v in zip(y, vals):
+        ax.text(v, yy, f" {v:.2f} ", va="center", ha="right", fontsize=7, color=INK)
+    ax.set_yticks(y, names, fontsize=7)
+    ax.axvline(0, color=MUTED, lw=0.8)
+    ax.grid(axis="y", visible=False)
+    ax.set_title(f"{title}\ngap = joint - product = {joint - prod:+.2f} nats", fontsize=8)
+
+
+def _show(ax, img, title):
+    ax.imshow(((img.clamp(-1, 1) + 1) / 2).permute(1, 2, 0).numpy())
+    ax.set_axis_off()
+    ax.set_title(title, fontsize=8)
+
+
+def plot_clean_dependence(d, x1, attr_names, out):
+    """Labels dependent given the clean face: per subset, the selected test image (pick_example on the real
+    classifier at t = 1) with log-probs of its true pattern from the real-label and the control classifier.
+    The control was trained on labels independent given the image, so its gap is classifier error alone."""
+    n, t1 = len(d["subsets"]), list(d["ts"]).index(1.0)
+    fig, axes = plt.subplots(n, 3, figsize=(10, 1.9 * n), squeeze=False, gridspec_kw={"width_ratios": [0.6, 1, 1]})
+    for j in range(n):
+        i = pick_example(d, j, 0, t1, t1)
+        labels = subset_title(d["subsets"][j], attr_names, d[f"cell_{j}"][i]).split(", ")
+        _show(axes[j, 0], to_float(x1[i]), "clean image")
+        rows = [true_log_probs(d, j, r, t1, i) for r in (0, 1)]
+        lo = min(min(s.min(), p, jn) for s, p, jn in rows) * 1.25 - 0.3
+        for r, title in ((0, "classifier on CelebA labels"), (1, "control classifier (independent labels)")):
+            draw_log_probs(axes[j, r + 1], *rows[r], labels, title)
+            axes[j, r + 1].set_xlim(lo, 0)
+        axes[j, 1].set_xlabel("log p, nats" if j == n - 1 else "")
+    fig.suptitle("Labels are not independent given the clean face (t = 1): selected test images", y=1.0)
+    _save(fig, out)
+
+
+def plot_noise_dependence(d, x1, x0, attr_names, out, t_noisy=0.2):
+    """Noise makes labels dependent: the control classifier (labels independent given the clean face by
+    construction) on the same test image clean (t = 1) and noised (t_noisy). The image is the one with the
+    largest control gap at t_noisy (pick_example)."""
+    n, ts = len(d["subsets"]), list(d["ts"])
+    t1, tn = ts.index(1.0), ts.index(t_noisy)
+    fig, axes = plt.subplots(n, 4, figsize=(12, 1.9 * n), squeeze=False,
+                             gridspec_kw={"width_ratios": [0.6, 1, 0.6, 1]})
+    for j in range(n):
+        i = pick_example(d, j, 1, tn, t1)
+        labels = subset_title(d["subsets"][j], attr_names, d[f"cell_{j}"][i]).split(", ")
+        rows = [true_log_probs(d, j, 1, ti, i) for ti in (t1, tn)]
+        lo = min(min(s.min(), p, jn) for s, p, jn in rows) * 1.25 - 0.3
+        _show(axes[j, 0], to_float(x1[i]), "clean image (t = 1)")
+        _show(axes[j, 2], noisy(to_float(x1[i:i + 1]), t_noisy, x0[i:i + 1])[0], f"noisy image (t = {t_noisy:g})")
+        for c, row, tt in ((1, rows[0], 1.0), (3, rows[1], t_noisy)):
+            draw_log_probs(axes[j, c], *row, labels, f"control classifier, t = {tt:g}")
+            axes[j, c].set_xlim(lo, 0)
+    fig.suptitle("Noise makes labels dependent: control classifier, labels independent given the clean face; "
+                 "selected test images", y=1.0)
+    _save(fig, out)
 
 
 def main():
@@ -409,9 +553,32 @@ def main():
         plot_joint_vs_product_aggregate(acc, real_s, out / "fig10_joint_vs_product_aggregate.png")
         plot_subset_accuracy(sd, names, out / "fig11_subset_accuracy.png")
         plot_subset_examples(sd, x1, x0, names, out / "fig12_subset_examples.png")
+        plot_subset_examples(sd, x1, x0, names, out / "fig13_subset_examples_strongest.png", strongest=True)
         for j, s in enumerate(sd["subsets"]):
             aj, ap_ = (np.round(100 * exact_accuracy(sd[f"{m}_{j}"], sd[f"cell_{j}"]), 1).tolist() for m in ("joint", "prod"))
             print(f"{sd['kinds'][j]:11s} {subset_title(s, names)}: joint {aj} product {ap_}")
+    ex_path = res / "subsets" / "examples.npz"
+    if ex_path.exists():
+        ed = dict(np.load(ex_path))
+        names = [str(n) for n in d["attr_names"]]
+        x1, _, x0 = load_test(args.data, dev="cpu")
+        plot_clean_dependence(ed, x1, names, out / "fig14_clean_dependence_examples.png")
+        plot_noise_dependence(ed, x1, x0, names, out / "fig15_noise_dependence_examples.png")
+
+    gain_path = res / "subsets" / f"{args.real}_gain.npz"
+    if gain_path.exists():
+        gd, top = dict(np.load(gain_path)), out / "top_gain"
+        top.mkdir(exist_ok=True)
+        names = [str(n) for n in d["attr_names"]]
+        x1, _, x0 = load_test(args.data, dev="cpu")
+        plot_subset_curves(gd, x1, x0, names, top / "fig8_subset_curves_strongest.png")
+        plot_subset_accuracy(gd, names, top / "fig11_subset_accuracy.png")
+        plot_subset_examples(gd, x1, x0, names, top / "fig12_subset_examples.png")
+        plot_subset_examples(gd, x1, x0, names, top / "fig12_subset_examples_strongest.png", strongest=True)
+        for j, s in enumerate(gd["subsets"]):
+            lj, lp, _ = true_pattern_example(gd, j, False)
+            print(f"top gain {subset_title(s, names)}: test mean log J - log P per t",
+                  np.round((lj - lp).mean(1), 3).tolist())
     print("wrote figures to", out)
 
 

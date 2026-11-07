@@ -147,29 +147,40 @@ def evaluate_t(net, layout, x1, attrs, x0, t, batch=500, dev="cuda"):
 @torch.no_grad()
 def subset_log_probs(net, layout, x1, x0, t, subset, batch=500, dev="cuda"):
     """Per image, log p(cell | x_t) of one attribute subset's 2^k cells (bit i = attribute subset[i]) from the
-    joint output and from the product of the single outputs: two (N, 2^k) tensors."""
+    joint output and from the product of the single outputs, two (N, 2^k) tensors, and the single outputs'
+    log p(attribute = 0), log p(attribute = 1) for the subset's attributes, (N, k, 2)."""
     k = len(subset)
     s = [tuple(p) for p in layout.subsets[k]].index(tuple(subset))
-    joint, prod = [], []
+    joint, prod, single = [], [], []
     for i in range(0, len(x1), batch):
         xb = noisy(to_float(x1[i:i + batch].to(dev)), t, x0[i:i + batch].to(dev))
         single_lp, joint_lp = log_probs(net(xb), layout)
         joint.append(joint_lp[k][:, s].cpu())
         prod.append(product_cell_log_probs(single_lp, np.array([subset]))[:, 0].cpu())
-    return torch.cat(joint), torch.cat(prod)
+        single.append(single_lp[:, list(subset)].cpu())
+    return torch.cat(joint), torch.cat(prod), torch.cat(single)
 
 
 def pick_subsets(table, heads, n_per_k, min_n=1000):
     """Subsets for the per-subset figures, chosen from the training-label table only, never from test results.
     Strength of a subset = max |log lift| over its cells with >= min_n training images. Per size k with
-    n_per_k[k] = (n_dep, n_ind): the n_dep strongest ("dependent"), then the n_ind weakest ("independent")."""
-    out = []
+    n_per_k[k] = (n_dep, n_ind): the n_dep strongest ("dependent"), then the n_ind weakest ("independent"),
+    skipping any subset that shares an attribute with one already picked, so each attribute appears once."""
+    out, used = [], set()
     for k, (n_dep, n_ind) in n_per_k.items():
         with_head = {"-".join(map(str, s)) for s in heads[k]}
         t = table[(table.k == k) & (table.n >= min_n) & table.subset.isin(with_head)]
         strength = t.assign(a=t.log_lift.abs()).groupby("subset").a.max().sort_values()
-        for kind, names in (("dependent", strength.index[::-1][:n_dep]), ("independent", strength.index[:n_ind])):
-            out += [(tuple(int(a) for a in s.split("-")), kind) for s in names]
+        for kind, order, n in (("dependent", strength.index[::-1], n_dep), ("independent", strength.index, n_ind)):
+            picked = 0
+            for s in order:
+                attrs = tuple(int(a) for a in s.split("-"))
+                if picked == n:
+                    break
+                if used.isdisjoint(attrs):
+                    out.append((attrs, kind))
+                    used.update(attrs)
+                    picked += 1
     return out
 
 
@@ -186,19 +197,61 @@ def run_pairs(args):
         for i, t in enumerate(ts):
             net, layout, _ = load_checkpoint(RUNS / name / f"{model_key(t, args.heads)}.pt")
             for j, pair in enumerate(pairs):
-                jl, pl = subset_log_probs(net, layout, x1, x0, t, pair)
+                jl, pl, _ = subset_log_probs(net, layout, x1, x0, t, pair)
                 joint[i, j], prod[i, j] = jl.numpy(), pl.numpy()
         np.savez(out / f"{name}.npz", joint=joint, prod=prod, ts=np.array(ts), pairs=np.array(pairs))
         print("wrote", out / f"{name}.npz", flush=True)
 
 
+def pick_by_gain(gains, n_per_k):
+    """gains: {k: (subsets (S, k), mean gain per subset (S,))}. Per size k, the n_per_k[k] subsets with the
+    largest gain, skipping any that shares an attribute with one already picked."""
+    out, used = [], set()
+    for k, n in n_per_k.items():
+        subs, gain = gains[k]
+        picked = 0
+        for s in np.argsort(-gain):
+            attrs = tuple(int(a) for a in subs[s])
+            if picked == n:
+                break
+            if used.isdisjoint(attrs):
+                out.append((attrs, "top gain"))
+                used.update(attrs)
+                picked += 1
+    return out
+
+
+def train_gains(name, heads, t, data, n_select, seed=0):
+    """Per size k: (subsets (S, k), mean over n_select random training images of log p_joint - log p_product at
+    each image's true pattern), for the run's classifier at noise level t."""
+    d = np.load(data)
+    train = np.nonzero(d["split"] == SPLITS["train"])[0]
+    sel = np.sort(np.random.default_rng(seed).choice(train, n_select, replace=False))
+    xs = torch.from_numpy(d["images"][sel]).permute(0, 3, 1, 2).contiguous()
+    x0s = torch.randn(xs.shape, generator=torch.Generator().manual_seed(seed + 1))
+    net, layout, _ = load_checkpoint(RUNS / name / f"{model_key(t, heads)}.pt")
+    acc = evaluate_t(net, layout, xs, torch.from_numpy(d["attrs"][sel]).cuda(), x0s, t)
+    return {k: (subs, torch.cat(acc[k]["g_true"]).mean(0).cpu().numpy()) for k, subs in layout.subsets.items()}
+
+
 def run_subsets(args):
-    """Picks the per-subset figure subsets (pick_subsets) and saves, for each, joint and product log-probs of
-    every cell on every test image at each t, plus each image's true cell."""
+    """Picks the per-subset figure subsets and saves, for each, joint and product log-probs of every cell on the
+    test images at each t, plus each image's true cell.
+    --pick label_lift: pick_subsets on the training-label table; all test images are saved.
+    --pick gain: the subsets whose joint output beats the product most at t = select_t (mean log-prob gain at
+    the true pattern), measured on n_select random training images; the figures use the test images only."""
     x1, attrs, x0 = load_test(args.data, seed=0)
     ts = [float(t) for t in args.ts.split(",")]
-    _, layout, _ = load_checkpoint(RUNS / args.name / f"{model_key(1.0, args.heads)}.pt")
-    picked = pick_subsets(pd.read_csv(args.table), layout.subsets, {2: (2, 1), 3: (2, 1), 4: (2, 2)})
+    if args.pick == "label_lift":
+        _, layout, _ = load_checkpoint(RUNS / args.name / f"{model_key(1.0, args.heads)}.pt")
+        picked = pick_subsets(pd.read_csv(args.table), layout.subsets, {2: (2, 1), 3: (2, 1), 4: (2, 2)})
+    else:
+        gains = train_gains(args.name, args.heads, args.select_t, args.data, args.n_select)
+        picked = pick_by_gain(gains, {2: 3, 3: 3, 4: 4})
+        for subset, _ in picked:
+            k = len(subset)
+            s = [tuple(p) for p in gains[k][0]].index(subset)
+            print(f"picked {subset}: train gain at t={args.select_t} {gains[k][1][s]:.3f} nats", flush=True)
     arrays = {"ts": np.array(ts), "subsets": np.array(["-".join(map(str, s)) for s, _ in picked]),
               "kinds": np.array([kind for _, kind in picked])}
     for j, (subset, _) in enumerate(picked):
@@ -206,7 +259,7 @@ def run_subsets(args):
     for i, t in enumerate(ts):
         net, layout, _ = load_checkpoint(RUNS / args.name / f"{model_key(t, args.heads)}.pt")
         for j, (subset, kind) in enumerate(picked):
-            jl, pl = subset_log_probs(net, layout, x1, x0, t, subset)
+            jl, pl, _ = subset_log_probs(net, layout, x1, x0, t, subset)
             for key, lp in (("joint", jl), ("prod", pl)):
                 arrays.setdefault(f"{key}_{j}", np.zeros((len(ts), *lp.shape), np.float32))[i] = lp.numpy()
             cell = torch.from_numpy(arrays[f"cell_{j}"])
@@ -215,8 +268,37 @@ def run_subsets(args):
                   flush=True)
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    np.savez(out / f"{args.name}.npz", **arrays)
-    print("wrote", out / f"{args.name}.npz", flush=True)
+    path = out / (f"{args.name}.npz" if args.pick == "label_lift" else f"{args.name}_{args.pick}.npz")
+    np.savez(path, **arrays)
+    print("wrote", path, flush=True)
+
+
+def run_examples(args):
+    """Data for the example figures: subsets picked by the real classifier's gain on training images at t = 1
+    (pick_by_gain), then on every test image, for the real and the control classifier at each t: joint and
+    product log-probs of every cell and the single outputs' log-probs. Arrays are (run, t, image, ...)."""
+    gains = train_gains(args.real, args.heads, 1.0, args.data, args.n_select)
+    picked = pick_by_gain(gains, {2: 2, 3: 2, 4: 2})
+    x1, attrs, x0 = load_test(args.data, seed=0)
+    runs, ts = [args.real, args.control], [float(t) for t in args.ts.split(",")]
+    arrays = {"runs": np.array(runs), "ts": np.array(ts),
+              "subsets": np.array(["-".join(map(str, s)) for s, _ in picked])}
+    for j, (subset, _) in enumerate(picked):
+        k = len(subset)
+        s = [tuple(p) for p in gains[k][0]].index(subset)
+        print(f"picked {subset}: train gain at t=1 {gains[k][1][s]:.3f} nats", flush=True)
+        arrays[f"cell_{j}"] = cell_index(attrs[:, torch.as_tensor(subset, device=attrs.device)]).cpu().numpy()
+    for r, run in enumerate(runs):
+        for i, t in enumerate(ts):
+            net, layout, _ = load_checkpoint(RUNS / run / f"{model_key(t, args.heads)}.pt")
+            for j, (subset, _) in enumerate(picked):
+                for key, lp in zip(("joint", "prod", "single"), subset_log_probs(net, layout, x1, x0, t, subset)):
+                    shape = (len(runs), len(ts), *lp.shape)
+                    arrays.setdefault(f"{key}_{j}", np.zeros(shape, np.float32))[r, i] = lp.numpy()
+    out = Path(args.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    np.savez(out / "examples.npz", **arrays)
+    print("wrote", out / "examples.npz", flush=True)
 
 
 def evaluate(name, heads, table, ts, data, labels_test=None, seed=0):
@@ -351,6 +433,17 @@ def main():
     sbs.add_argument("--table", default="results/celeba/independence/label_table.csv.gz")
     sbs.add_argument("--data", default="data/celeba/celeba64.npz")
     sbs.add_argument("--out_dir", default="results/celeba/independence/subsets")
+    sbs.add_argument("--pick", choices=["label_lift", "gain"], default="label_lift")
+    sbs.add_argument("--select_t", type=float, default=0.2, help="--pick gain: noise level of the gain")
+    sbs.add_argument("--n_select", type=int, default=20000, help="--pick gain: training images used to pick")
+    exs = sub.add_parser("examples", help="step 2 example figures: log-probs of picked subsets, real and control")
+    exs.add_argument("--real", default="celeba_aug")
+    exs.add_argument("--control", default="ci_aug")
+    exs.add_argument("--heads", default="sample1000")
+    exs.add_argument("--ts", default="0.2,1.0")
+    exs.add_argument("--n_select", type=int, default=20000)
+    exs.add_argument("--data", default="data/celeba/celeba64.npz")
+    exs.add_argument("--out_dir", default="results/celeba/independence/subsets")
     prs = sub.add_parser("pairs", help="step 2 figure data: per-image joint and product probabilities of pairs")
     prs.add_argument("--names", default="celeba_aug,ci_aug", help="classifier runs (real, control)")
     prs.add_argument("--heads", default="sample1000")
@@ -361,6 +454,8 @@ def main():
     args = ap.parse_args()
     if args.cmd == "labels":
         run_labels(args)
+    elif args.cmd == "examples":
+        run_examples(args)
     elif args.cmd == "subsets":
         run_subsets(args)
     elif args.cmd == "pairs":

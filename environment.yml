@@ -10,6 +10,7 @@ dependencies:
   - pillow
   - pytest
   - tectonic
+  - jupyterlab
   - pip
   - pip:
       # pip resolved torch 2.15.0+cu132 (see environment.lock.yml); it includes sm_100 kernels (B200)

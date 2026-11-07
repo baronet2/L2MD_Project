@@ -87,7 +87,7 @@ def plot_gap_vs_t(real, control, out, min_n_test=30):
             _gap_lines(ax, control[control.k == k], ORANGE, "--", "control", min_n_test)
         ax.set_title(f"groups of {k}")
         ax.set_xlabel("t  (0 = noise, 1 = image)")
-    axes[0].set_ylabel("|gap| per image, nats")
+    axes[0].set_ylabel(r"$|\log p(S \mid x_t) - \sum_{a \in S} \log p(a \mid x_t)|$" + "\nper image")
     axes[1].legend(fontsize=8, ncol=2, loc="upper center", bbox_to_anchor=(0.5, -0.22))
     _save(fig, out)
 
@@ -124,7 +124,7 @@ def plot_lift_vs_gap(table, real, out, t=1.0, min_n_test=30):
         r = np.corrcoef(d.log_lift, d.mean_gap_pos)[0, 1] if len(d) > 2 else float("nan")
         ax.set_title(f"groups of {k}: {len(d):,} groups, r = {r:.2f}")
         ax.set_xlabel("log lift (label table)")
-    axes[0].set_ylabel(f"mean gap at t = {t:g}, nats")
+    axes[0].set_ylabel(r"mean of $\log p(S \mid x) - \sum_{a \in S} \log p(a \mid x)$" + f"\n(t = {t:g})")
     _save(fig, out)
 
 
@@ -233,15 +233,17 @@ def plot_pair_scatter(real, control, attr_names, j, out, lo=-5):
             ax.hexbin(np.clip(lp / np.log(10), lo, 0), np.clip(lj / np.log(10), lo, 0), gridsize=35, bins="log",
                       cmap="Blues", mincnt=1, extent=(lo, 0, lo, 0), linewidths=0)
             ax.plot([lo, 0], [lo, 0], color=MUTED, lw=0.8, ls="--")
-            ax.text(0.04, 0.96, f"median |gap|\n{np.median(np.abs(lj - lp)):.2f} nats", transform=ax.transAxes,
+            med = np.median(np.abs(lj - lp))
+            ax.text(0.04, 0.96, r"median $|\ln p(A,B \mid x_t) - \ln p(A \mid x_t)p(B \mid x_t)|$" + f"\n= {med:.2f}",
+                    transform=ax.transAxes,
                     va="top", fontsize=7, color=MUTED)
             if r == 0:
                 ax.set_title(f"t = {t:g}")
             if r == 1:
-                ax.set_xlabel("product, log10 p")
+                ax.set_xlabel(r"$\log_{10} p(A \mid x_t)\,p(B \mid x_t)$")
             if c == 0:
-                ax.set_ylabel(f"{label}\njoint output, log10 p")
-    fig.suptitle(f"p({attr_names[a]}, {attr_names[b]} | x_t) on {lj.shape[0]:,} test images")
+                ax.set_ylabel(f"{label}\n" + r"$\log_{10} p(A, B \mid x_t)$")
+    fig.suptitle(f"A = {attr_names[a]}=1,  B = {attr_names[b]}=1;  one point per test image ({lj.shape[0]:,})")
     _save(fig, out)
 
 
@@ -277,7 +279,7 @@ def plot_joint_vs_product_aggregate(acc, by_subset, out):
         ax.plot(g.nll_prod.mean(), color=ORANGE, lw=2, marker="o", ms=5, ls="--")
         ax.set_xlabel("t  (0 = noise, 1 = image)")
     axes[0, 0].set_ylabel("exact-pattern accuracy, %\n(validation)")
-    axes[1, 0].set_ylabel("log-loss of true pattern, nats\n(test, lower is better)")
+    axes[1, 0].set_ylabel(r"mean $-\log p(\mathrm{true\ pattern} \mid x_t)$" + "\n(test, lower is better)")
     axes[0, 1].legend(fontsize=8, ncol=2, loc="lower center", bbox_to_anchor=(0.5, 1.12))
     _save(fig, out)
 
@@ -405,81 +407,234 @@ def true_log_probs(d, j, r, ti, i):
     return singles, singles.sum(), float(d[f"joint_{j}"][r, ti, i, cell])
 
 
-def pick_example(d, j, r, ti, guard_ti):
-    """The test image with the largest joint - product gap at its true pattern (run r, noise index ti), among
-    images whose true pattern gets joint p >= 0.5 from run r on the clean image (guard_ti): labels the
-    classifier agrees with, so the example is not a label error."""
+def pick_example(d, j, r, ti, guard_ti, baseline_ti=None, sign=1):
+    """The test image with the largest joint - product gap at its true pattern (run r, noise index ti), or with
+    baseline_ti the largest increase of that gap from baseline_ti to ti. Only images whose true pattern gets
+    joint p >= 0.5 from run r on the clean image (guard_ti) are eligible: labels the classifier agrees with, so
+    the example is not a label error. sign=-1 picks the most negative instead (product above the joint)."""
     cell = d[f"cell_{j}"]
-    joint = np.take_along_axis(d[f"joint_{j}"][r, ti], cell[:, None], 1)[:, 0]
-    single = d[f"single_{j}"][r, ti]                                                     # (N, k, 2)
-    bits = (cell[:, None] >> np.arange(single.shape[1])) & 1
-    prod = np.take_along_axis(single, bits[..., None], 2)[..., 0].sum(1)
+    bits = (cell[:, None] >> np.arange(d[f"single_{j}"].shape[-2])) & 1
+
+    def gap(t_index):
+        joint = np.take_along_axis(d[f"joint_{j}"][r, t_index], cell[:, None], 1)[:, 0]
+        prod = np.take_along_axis(d[f"single_{j}"][r, t_index], bits[..., None], 2)[..., 0].sum(1)
+        return joint - prod
+
+    score = sign * (gap(ti) if baseline_ti is None else gap(ti) - gap(baseline_ti))
     clean_joint = np.take_along_axis(d[f"joint_{j}"][r, guard_ti], cell[:, None], 1)[:, 0]
-    return int(np.where(clean_joint >= np.log(0.5), joint - prod, -np.inf).argmax())
+    return int(np.where(clean_joint >= np.log(0.5), score, -np.inf).argmax())
 
 
-def draw_log_probs(ax, singles, prod, joint, labels, title):
-    """Horizontal bars: each attribute's log p, their sum (product) and the joint log p, values written in."""
+def draw_log_probs(ax, singles, prod, joint, labels, x="x", ticklabels=True):
+    """Horizontal bars for one image: log p(a_i | x) per attribute, their sum (the product's log-prob) and the
+    joint log p(a_1, ..., a_k | x); each value written at its bar, Delta = joint - sum above the panel, right."""
     vals = list(singles) + [prod, joint]
-    names = labels + ["product (sum)", "joint"]
+    names = [f"log p({lab} | {x})" for lab in labels] + \
+        [rf"$\Sigma_i \log p(a_i \mid {x})$", rf"$\log p(a_1, \ldots, a_k \mid {x})$"]
     colors = [SINGLE_GRAY] * len(singles) + [ORANGE, BLUE]
     y = np.arange(len(vals))[::-1]
-    ax.barh(y, vals, color=colors, height=0.7)
+    ax.barh(y, vals, color=colors, height=0.72)
     for yy, v in zip(y, vals):
-        ax.text(v, yy, f" {v:.2f} ", va="center", ha="right", fontsize=7, color=INK)
-    ax.set_yticks(y, names, fontsize=7)
-    ax.axvline(0, color=MUTED, lw=0.8)
+        ax.text(v, yy, f"{v:.2f} ", va="center", ha="right", fontsize=6)
+    ax.set_yticks(y, names if ticklabels else [])
+    ax.axvline(0, color=MUTED, lw=0.6)
     ax.grid(axis="y", visible=False)
-    ax.set_title(f"{title}\ngap = joint - product = {joint - prod:+.2f} nats", fontsize=8)
-
-
-def _show(ax, img, title):
-    ax.imshow(((img.clamp(-1, 1) + 1) / 2).permute(1, 2, 0).numpy())
-    ax.set_axis_off()
-    ax.set_title(title, fontsize=8)
+    ax.tick_params(length=2, pad=1.5)
+    ax.set_title(rf"$\Delta$ = {joint - prod:+.2f}", loc="right", fontsize=6.5, pad=1.5)
 
 
 def plot_clean_dependence(d, x1, attr_names, out):
-    """Labels dependent given the clean face: per subset, the selected test image (pick_example on the real
-    classifier at t = 1) with log-probs of its true pattern from the real-label and the control classifier.
-    The control was trained on labels independent given the image, so its gap is classifier error alone."""
+    """Labels dependent given the clean face: per subset (rows), the selected test image (pick_example on the
+    CelebA-label classifier at t = 1) and the log-probs of its labelled pattern from the CelebA-label classifier
+    and from the control classifier, trained on labels drawn independently per attribute given the image, whose
+    Delta is classifier error alone."""
     n, t1 = len(d["subsets"]), list(d["ts"]).index(1.0)
-    fig, axes = plt.subplots(n, 3, figsize=(10, 1.9 * n), squeeze=False, gridspec_kw={"width_ratios": [0.6, 1, 1]})
-    for j in range(n):
-        i = pick_example(d, j, 0, t1, t1)
-        labels = subset_title(d["subsets"][j], attr_names, d[f"cell_{j}"][i]).split(", ")
-        _show(axes[j, 0], to_float(x1[i]), "clean image")
-        rows = [true_log_probs(d, j, r, t1, i) for r in (0, 1)]
-        lo = min(min(s.min(), p, jn) for s, p, jn in rows) * 1.25 - 0.3
-        for r, title in ((0, "classifier on CelebA labels"), (1, "control classifier (independent labels)")):
-            draw_log_probs(axes[j, r + 1], *rows[r], labels, title)
-            axes[j, r + 1].set_xlim(lo, 0)
-        axes[j, 1].set_xlabel("log p, nats" if j == n - 1 else "")
-    fig.suptitle("Labels are not independent given the clean face (t = 1): selected test images", y=1.0)
-    _save(fig, out)
+    height = 0.95 * n + 0.55
+    with plt.rc_context({"font.size": 6.5, "axes.titlesize": 7, "axes.linewidth": 0.6, "grid.linewidth": 0.4,
+                         "xtick.major.width": 0.6, "ytick.major.width": 0.6}):
+        fig = plt.figure(figsize=(7.0, height))
+        top, bottom = 1 - 0.3 / height, 0.62 / height
+        img_gs = fig.add_gridspec(n, 1, left=0.03, right=0.14, top=top, bottom=bottom, hspace=0.45)
+        bar_gs = fig.add_gridspec(n, 2, left=0.37, right=0.965, top=top, bottom=bottom, hspace=0.45, wspace=0.08)
+        for j in range(n):
+            i = pick_example(d, j, 0, t1, t1)
+            labels = subset_title(d["subsets"][j], attr_names, d[f"cell_{j}"][i]).split(", ")
+            ax_img = fig.add_subplot(img_gs[j, 0])
+            ax_img.imshow(((to_float(x1[i]) + 1) / 2).permute(1, 2, 0).numpy())
+            ax_img.set_axis_off()
+            rows = [true_log_probs(d, j, r, t1, i) for r in (0, 1)]
+            lo = min(min(s.min(), p, jn) for s, p, jn in rows) * 1.25 - 0.4
+            for r in (0, 1):
+                ax = fig.add_subplot(bar_gs[j, r])
+                draw_log_probs(ax, *rows[r], labels, ticklabels=(r == 0))
+                ax.set_xlim(lo, 0)
+                if j == n - 1:
+                    ax.set_xlabel(r"$\log p(\cdot \mid x)$,  x = clean image (t = 1)")
+        for c, header in ((0.52, "classifier trained on CelebA labels"),
+                          (0.82, "control: trained on labels independent given x")):
+            fig.text(c, 1 - 0.06 / height, header, ha="center", va="top", fontsize=7)
+        fig.text(0.67, 0.04 / height, r"$\Delta = \log p(a_1, \ldots, a_k \mid x) - \Sigma_i \log p(a_i \mid x)$",
+                 ha="center", va="bottom", fontsize=6.5)
+        fig.savefig(out, dpi=300)
+        plt.close(fig)
 
 
-def plot_noise_dependence(d, x1, x0, attr_names, out, t_noisy=0.2):
-    """Noise makes labels dependent: the control classifier (labels independent given the clean face by
-    construction) on the same test image clean (t = 1) and noised (t_noisy). The image is the one with the
-    largest control gap at t_noisy (pick_example)."""
-    n, ts = len(d["subsets"]), list(d["ts"])
-    t1, tn = ts.index(1.0), ts.index(t_noisy)
-    fig, axes = plt.subplots(n, 4, figsize=(12, 1.9 * n), squeeze=False,
-                             gridspec_kw={"width_ratios": [0.6, 1, 0.6, 1]})
-    for j in range(n):
-        i = pick_example(d, j, 1, tn, t1)
-        labels = subset_title(d["subsets"][j], attr_names, d[f"cell_{j}"][i]).split(", ")
-        rows = [true_log_probs(d, j, 1, ti, i) for ti in (t1, tn)]
-        lo = min(min(s.min(), p, jn) for s, p, jn in rows) * 1.25 - 0.3
-        _show(axes[j, 0], to_float(x1[i]), "clean image (t = 1)")
-        _show(axes[j, 2], noisy(to_float(x1[i:i + 1]), t_noisy, x0[i:i + 1])[0], f"noisy image (t = {t_noisy:g})")
-        for c, row, tt in ((1, rows[0], 1.0), (3, rows[1], t_noisy)):
-            draw_log_probs(axes[j, c], *row, labels, f"control classifier, t = {tt:g}")
-            axes[j, c].set_xlim(lo, 0)
-    fig.suptitle("Noise makes labels dependent: control classifier, labels independent given the clean face; "
-                 "selected test images", y=1.0)
-    _save(fig, out)
+def label_line_ends(ax, items, x_end, x, min_gap=0.17):
+    """Direct labels right of the line ends (at x_end): items = [(y, text, color)]; a thin leader in the line's
+    color joins each line end to its label at x. Labels closer than min_gap (fraction
+    of the y range) are pushed down so they do not overlap."""
+    lo, hi = ax.get_ylim()
+    ax.set_ylim(lo, hi)                      # keep the leaders from rescaling the axis
+    gap = (hi - lo) * min_gap
+    placed = None
+    for y_end, text, color in sorted(items, key=lambda it: -it[0]):
+        y = y_end if placed is None else min(y_end, placed - gap)
+        ax.plot([x_end, x - 0.04], [y_end, y], color=color, lw=0.7, clip_on=False)
+        ax.text(x, y, text, color=INK, fontsize=6, va="center", ha="left", clip_on=False)
+        placed = y
+
+
+def random_example(d, j, seed=0):
+    """A random test image with group j's pattern (d["group_cells"]) whose pattern the CelebA-label classifier
+    backs on the clean image (joint p >= 0.5): chosen without looking at the joint - product gap."""
+    cell, t1 = d["group_cells"][j], list(d["ts"]).index(1.0)
+    idx = np.nonzero(d[f"cell_{j}"] == cell)[0]
+    backed = idx[d[f"joint_{j}"][0, t1, idx, cell] >= np.log(0.5)]
+    return int(np.random.default_rng(seed + j).choice(backed if len(backed) else idx))
+
+
+def plot_example_rows(d, x1, x0, attr_names, out, mode="logp"):
+    """Per random example group (rows; see pick_by_lift and random_example): the test image at every noise level,
+    and under it, vs t, from the classifier trained on CelebA labels:
+    mode "logp": log p(a_i | x_t) per attribute, their sum (the product) and log p(a_1..a_k | x_t) (the joint);
+    mode "grad": the joint's and the product's guidance directions, g_J = grad log p(a_1..a_k | x_t) and
+    g_P = sum_i grad log p(a_i | x_t), compared by ||g_J - g_P|| / ||g_J|| and the cosine distance 1 - cos."""
+    ts = list(d["ts"])
+    n, T = len(d["subsets"]), len(ts)
+    with plt.rc_context({"font.size": 7, "axes.titlesize": 7, "axes.linewidth": 0.6,
+                         "xtick.major.width": 0.6, "ytick.major.width": 0.6, "grid.linewidth": 0.4}):
+        height = 1.5 * n + (0.55 if mode == "grad" else 0.35)
+        fig = plt.figure(figsize=(7.0, height))
+        gs = fig.add_gridspec(2 * n, T, height_ratios=[1, 1.1] * n, hspace=0.12, wspace=0.04,
+                              left=0.24, right=0.8, top=0.985, bottom=(0.55 if mode == "grad" else 0.35) / height + 0.03)
+        x = np.arange(T)
+        for j in range(n):
+            i = random_example(d, j)
+            names = subset_title(d["subsets"][j], attr_names, d["group_cells"][j]).split(", ")
+            for c, t in enumerate(ts):
+                ax = fig.add_subplot(gs[2 * j, c])
+                img = noisy(to_float(x1[i:i + 1]), float(t), x0[i:i + 1]).clamp(-1, 1)[0]
+                ax.imshow(((img + 1) / 2).permute(1, 2, 0).numpy())
+                ax.set_axis_off()
+                if j == 0:
+                    ax.set_title(f"t = {t:g}", pad=2)
+                if c == 0:
+                    ax.text(-0.08, 0.5, "\n".join(names) + f"\n{d['kinds'][j]}\n(log lift {d['lifts'][j]:+.2f})",
+                            transform=ax.transAxes, ha="right", va="center", fontsize=6.5)
+            ax = fig.add_subplot(gs[2 * j + 1, :])
+            if mode == "logp":
+                parts = [true_log_probs(d, j, 0, ti, i) for ti in range(T)]
+                singles = np.array([p[0] for p in parts])
+                prod, joint = np.array([p[1] for p in parts]), np.array([p[2] for p in parts])
+                for a in range(singles.shape[1]):
+                    ax.plot(x, singles[:, a], color=SINGLE_GRAY, lw=0.9)
+                ax.fill_between(x, prod, joint, where=joint >= prod, interpolate=True, color=BLUE, alpha=0.12, lw=0)
+                ax.fill_between(x, prod, joint, where=joint < prod, interpolate=True, color=ORANGE, alpha=0.12, lw=0)
+                ax.plot(x, prod, color=ORANGE, lw=1.6, marker="o", ms=2.5)
+                ax.plot(x, joint, color=BLUE, lw=1.6, marker="o", ms=2.5)
+                items = [(singles[-1, a], names[a], MUTED) for a in range(len(names))] + \
+                    [(prod[-1], r"$\Sigma_i$", ORANGE), (joint[-1], "joint", BLUE)]
+                ax.set_ylabel(r"$\log p(\cdot \mid x_t)$")
+            else:
+                pos = int(np.nonzero(d[f"grad_index_{j}"] == i)[0][0])
+                rel = d[f"grad_norm_diff_{j}"][:, pos] / d[f"grad_norm_joint_{j}"][:, pos]
+                cos_dist = 1 - d[f"grad_cos_{j}"][:, pos]
+                ax.axhline(0, color=MUTED, lw=0.6)
+                ax.plot(x, rel, color=INK, lw=1.6, marker="o", ms=2.5)
+                ax.plot(x, cos_dist, color=AQUA, lw=1.6, marker="o", ms=2.5)
+                items = [(rel[-1], "relative difference", INK), (cos_dist[-1], "cosine distance", AQUA)]
+                ax.set_ylim(bottom=-0.05)
+            ax.set_xlim(-0.5, T - 0.5)
+            ax.set_xticks(x, [f"{t:g}" for t in ts] if j == n - 1 else [])
+            ax.tick_params(length=2, pad=1.5)
+            label_line_ends(ax, items, x_end=T - 1, x=T - 0.4)
+        ax.set_xlabel("t")
+        if mode == "logp":
+            handles = [plt.Line2D([], [], color=SINGLE_GRAY, lw=0.9),
+                       plt.Line2D([], [], color=ORANGE, lw=1.6, marker="o", ms=2.5),
+                       plt.Line2D([], [], color=BLUE, lw=1.6, marker="o", ms=2.5)]
+            texts = [r"$\log p(a_i \mid x_t)$", r"$\Sigma_i \log p(a_i \mid x_t)$", r"$\log p(a_1, \ldots, a_k \mid x_t)$"]
+        else:
+            handles = [plt.Line2D([], [], color=INK, lw=1.6, marker="o", ms=2.5),
+                       plt.Line2D([], [], color=AQUA, lw=1.6, marker="o", ms=2.5)]
+            texts = [r"relative difference $\|g_J - g_P\| \,/\, \|g_J\|$", r"cosine distance $1 - \cos(g_J, g_P)$"]
+            fig.text(0.52, 0.0, r"$g_J = \nabla_{x_t} \log p(a_1, \ldots, a_k \mid x_t)$,   "
+                                r"$g_P = \Sigma_i \nabla_{x_t} \log p(a_i \mid x_t)$", ha="center", va="bottom")
+        fig.legend(handles, texts, loc="lower center", ncol=3, frameon=False,
+                   bbox_to_anchor=(0.52, 0.02 if mode == "grad" else 0.0))
+        fig.savefig(out, dpi=300)
+        plt.close(fig)
+
+
+def plot_gradient_groups(g, out):
+    """Random groups by kind (pick_by_lift), comparing the joint's and the product's guidance directions
+    g_J = grad log p(a_1..a_k | x_t) and g_P = sum_i grad log p(a_i | x_t) on test images with the group: per group
+    the median over images of ||g_J - g_P|| / ||g_J||, and the mean over images of the cosine distance 1 - cos;
+    lines are the median over groups, shading the interquartile range; CelebA-label classifier solid, control
+    dashed."""
+    g = g.assign(cos_dist=1 - g.cos_mean)
+    kinds = list(g.kind.unique())
+    colors = dict(zip(["co-occur more than chance", "co-occur less than chance", "independent"], [BLUE, ORANGE, AQUA]))
+    with plt.rc_context({"font.size": 7, "axes.linewidth": 0.6, "grid.linewidth": 0.4}):
+        fig, axes = plt.subplots(1, 2, figsize=(7.0, 2.5))
+        for ax, col, ylabel in ((axes[0], "rel_error_median", r"relative difference $\|g_J - g_P\| \,/\, \|g_J\|$"),
+                                (axes[1], "cos_dist", r"cosine distance $1 - \cos(g_J, g_P)$")):
+            for kind in kinds:
+                for run, ls in zip(g.run.unique(), ("-", "--")):
+                    q = g[(g.kind == kind) & (g.run == run)].groupby("t")[col].quantile([0.25, 0.5, 0.75]).unstack()
+                    ax.plot(q.index, q[0.5], color=colors[kind], ls=ls, lw=1.5, marker="o", ms=2.5)
+                    if ls == "-":
+                        ax.fill_between(q.index, q[0.25], q[0.75], color=colors[kind], alpha=0.12, lw=0)
+            ax.set_xlabel("t")
+            ax.set_ylabel(ylabel)
+            ax.set_ylim(bottom=0)
+            ax.tick_params(length=2, pad=1.5)
+        handles = [plt.Line2D([], [], color=colors[k], lw=1.5) for k in kinds] + \
+            [plt.Line2D([], [], color=MUTED, lw=1.5, ls=ls) for ls in ("-", "--")]
+        labels = kinds + ["classifier trained on CelebA labels", "control (labels independent given x)"]
+        fig.legend(handles, labels, loc="lower center", ncol=3, frameon=False, bbox_to_anchor=(0.5, 0.06))
+        fig.text(0.5, 0.0, r"$g_J = \nabla_{x_t} \log p(a_1, \ldots, a_k \mid x_t)$,   "
+                           r"$g_P = \Sigma_i \nabla_{x_t} \log p(a_i \mid x_t)$", ha="center", va="bottom")
+        fig.tight_layout(rect=(0, 0.2, 1, 1))
+        fig.savefig(out, dpi=300)
+        plt.close(fig)
+
+
+def plot_lift_vs_gap_by_t(table, real, control, out, min_n_test=30):
+    """Every group (sizes 2-4 pooled), one panel per t: the classifier's mean gap on test images with the group,
+    log p(S | x_t) - sum_a log p(a | x_t), against the count-based log lift on training labels,
+    log P(S) - sum_a log P(a). Rows: CelebA-label classifier, control. Dashed: the diagonal."""
+    ts = sorted(real.t.unique())
+    with plt.rc_context({"font.size": 7, "axes.linewidth": 0.6, "grid.linewidth": 0.4}):
+        fig, axes = plt.subplots(2, len(ts), figsize=(7.0, 2.7), sharex=True, sharey=True, squeeze=False)
+        for r, (df, label) in enumerate(((real, "CelebA labels"), (control, "control"))):
+            g = df[df.n_test >= min_n_test].merge(table[["name", "log_lift"]], on="name")
+            for c, t in enumerate(ts):
+                ax, d = axes[r, c], g[g.t == t]
+                ax.hexbin(d.log_lift, d.mean_gap_pos, gridsize=30, bins="log", cmap="Blues", mincnt=1,
+                          extent=(-3, 3, -3, 3), linewidths=0)
+                ax.plot([-3, 3], [-3, 3], color=MUTED, lw=0.6, ls="--")
+                ax.text(0.04, 0.96, f"r = {np.corrcoef(d.log_lift, d.mean_gap_pos)[0, 1]:.2f}",
+                        transform=ax.transAxes, va="top", fontsize=6.5)
+                ax.tick_params(length=2, pad=1.5)
+                if r == 0:
+                    ax.set_title(f"t = {t:g}", pad=2)
+                if r == 1:
+                    ax.set_xlabel(r"$\log P(S) - \Sigma_a \log P(a)$", fontsize=6)
+            axes[r, 0].set_ylabel(f"{label}\n" + r"$\log p(S \mid x_t) - \Sigma_a \log p(a \mid x_t)$", fontsize=6)
+        fig.tight_layout(pad=0.3)
+        fig.savefig(out, dpi=300)
+        plt.close(fig)
 
 
 def main():
@@ -520,6 +675,8 @@ def main():
         plot_gap_vs_t(real_g, ci_g, out / "fig2_gap_vs_t.png")
         plot_joint_wins_vs_t(real_s, ci_s, out / "fig3_joint_wins_vs_t.png")
         plot_lift_vs_gap(table, real_g, out / "fig4_lift_vs_gap.png")
+        if ci_g is not None:
+            plot_lift_vs_gap_by_t(table, real_g, ci_g, out / "fig18_lift_vs_gap_by_t.png")
         plot_score_error_vs_t(load(args.real, "score_error.csv"), out / "fig5_score_error_vs_t.png")
         for name in (args.real, args.control):
             p = out / f"step2_{name}.json"
@@ -558,12 +715,25 @@ def main():
             aj, ap_ = (np.round(100 * exact_accuracy(sd[f"{m}_{j}"], sd[f"cell_{j}"]), 1).tolist() for m in ("joint", "prod"))
             print(f"{sd['kinds'][j]:11s} {subset_title(s, names)}: joint {aj} product {ap_}")
     ex_path = res / "subsets" / "examples.npz"
+    lift_path = res / "subsets" / "examples_lift.npz"
     if ex_path.exists():
         ed = dict(np.load(ex_path))
         names = [str(n) for n in d["attr_names"]]
         x1, _, x0 = load_test(args.data, dev="cpu")
         plot_clean_dependence(ed, x1, names, out / "fig14_clean_dependence_examples.png")
-        plot_noise_dependence(ed, x1, x0, names, out / "fig15_noise_dependence_examples.png")
+
+    if lift_path.exists():
+        ld = dict(np.load(lift_path))
+        names = [str(n) for n in d["attr_names"]]
+        x1, _, x0 = load_test(args.data, dev="cpu")
+        plot_example_rows(ld, x1, x0, names, out / "fig15_logp_examples.png", mode="logp")
+        plot_example_rows(ld, x1, x0, names, out / "fig16_gradient_examples.png", mode="grad")
+    grad_path = res / "subsets" / "gradient_groups.csv"
+    if grad_path.exists():
+        gg = pd.read_csv(grad_path)
+        plot_gradient_groups(gg, out / "fig17_gradient_groups.png")
+        print(gg.assign(cos_dist=1 - gg.cos_mean).groupby(["run", "kind", "t"])[["rel_error_median", "cos_dist"]]
+              .median().round(3).to_string())
 
     gain_path = res / "subsets" / f"{args.real}_gain.npz"
     if gain_path.exists():

@@ -162,3 +162,55 @@ def test_pick_by_gain_distinct_attributes():
              3: (np.array([[0, 7, 8], [9, 10, 11]]), np.array([0.8, 0.2]))}
     picked = pick_by_gain(gains, {2: 2, 3: 1})
     assert picked == [((0, 4), "top gain"), ((5, 6), "top gain"), ((9, 10, 11), "top gain")]
+
+
+def test_pick_by_gain_skips_redundant_attributes():
+    from celebaflow.independence import pick_by_gain
+    gains = {2: (np.array([[0, 1], [2, 3], [4, 5]]), np.array([0.9, 0.5, 0.1]))}
+    picked = pick_by_gain(gains, {2: 2}, exclusive=[{0, 1, 7}])     # 0 and 1 are redundant labels
+    assert picked == [((2, 3), "top gain"), ((4, 5), "top gain")]
+
+
+def test_gradient_parts_match_per_image_autograd():
+    import torch
+    import torch.nn as nn
+    from celebaflow.classifier import HeadLayout, log_probs
+    from celebaflow.independence import gradient_parts
+
+    lay = HeadLayout({2: np.array([[0, 1], [2, 3]])})
+    net = nn.Sequential(nn.Flatten(), nn.Linear(3 * 8 * 8, lay.n_logits))
+    torch.manual_seed(0)
+    x1 = torch.randint(0, 255, (5, 3, 8, 8), dtype=torch.uint8)
+    x0 = torch.randn(5, 3, 8, 8)
+    cells = np.array([0, 1, 2, 3, 1])
+    out = gradient_parts(net, lay, x1, x0, 0.5, (2, 3), cells, batch=2, dev="cpu")
+    from celebaflow.classifier import noisy
+    from celebaflow.data import to_float
+    for i in range(5):
+        xt = noisy(to_float(x1[i:i + 1]), 0.5, x0[i:i + 1]).requires_grad_()
+        s_lp, j_lp = log_probs(net(xt), lay)
+        bits = [(cells[i] >> a) & 1 for a in range(2)]
+        g_single = [torch.autograd.grad(s_lp[0, a, b], xt, retain_graph=True)[0] for a, b in zip((2, 3), bits)]
+        g_joint = torch.autograd.grad(j_lp[2][0, 1, cells[i]], xt)[0]
+        g_prod = g_single[0] + g_single[1]
+        assert np.isclose(out["norm_joint"][i], g_joint.norm().item(), rtol=1e-4)
+        assert np.isclose(out["norm_prod"][i], g_prod.norm().item(), rtol=1e-4)
+        assert np.isclose(out["norm_diff"][i], (g_joint - g_prod).norm().item(), rtol=1e-4)
+        assert np.allclose(out["norm_single"][i], [g.norm().item() for g in g_single], rtol=1e-4)
+        cos = (g_joint * g_prod).sum() / (g_joint.norm() * g_prod.norm())
+        assert np.isclose(out["cos"][i], cos.item(), atol=1e-5)
+
+
+def test_pick_by_lift_random_and_rule_based():
+    import pandas as pd
+    from celebaflow.independence import pick_by_lift
+    rows = [(2, "0-1", 3, 2.0), (2, "2-3", 0, 1.0), (2, "4-5", 1, -1.5), (2, "6-7", 2, 0.01), (2, "8-9", 0, 0.3),
+            (2, "10-11", 3, -0.01), (2, "12-13", 1, 0.8)]
+    table = pd.DataFrame(rows, columns=["k", "subset", "cell", "log_lift"]).assign(n=5000)
+    heads = {2: np.array([[0, 1], [2, 3], [4, 5], [6, 7], [8, 9], [10, 11], [12, 13]])}
+    picked = pick_by_lift(table, heads, sizes=(2,), seed=0)
+    kinds = {kind: (s, c) for s, c, kind, _ in picked}
+    assert kinds["co-occur more than chance"][0] in [(0, 1), (2, 3), (12, 13)]
+    assert kinds["co-occur less than chance"] == ((4, 5), 1)
+    assert kinds["independent"][0] in [(6, 7), (10, 11)]
+    assert picked == pick_by_lift(table, heads, sizes=(2,), seed=0)

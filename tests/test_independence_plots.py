@@ -139,7 +139,24 @@ def test_example_log_prob_figures(tmp_path):
     names = [f"attr{i}" for i in range(40)]
     x1, x0 = torch.randint(0, 255, (30, 3, 64, 64), dtype=torch.uint8), torch.randn(30, 3, 64, 64)
     P.plot_clean_dependence(example_data(), x1, names, tmp_path / "a.png")
-    P.plot_noise_dependence(example_data(), x1, x0, names, tmp_path / "b.png")
+    d = example_data()
+    d["kinds"], d["lifts"] = np.array(["co-occur more than chance", "independent"]), np.array([1.0, 0.0])
+    d["group_cells"] = np.array([d["cell_0"][0], d["cell_1"][0]])
+    for j in (0, 1):
+        idx = np.nonzero(d[f"cell_{j}"] == d["group_cells"][j])[0]
+        k = d[f"single_{j}"].shape[-2]
+        d[f"grad_index_{j}"] = idx
+        d[f"grad_norm_single_{j}"] = np.random.rand(2, len(idx), k)
+        for key in ("prod", "joint", "diff"):
+            d[f"grad_norm_{key}_{j}"] = np.random.rand(2, len(idx))
+        d[f"grad_cos_{j}"] = np.random.rand(2, len(idx))
+    P.plot_example_rows(d, x1, x0, names, tmp_path / "b.png", mode="logp")
+    P.plot_example_rows(d, x1, x0, names, tmp_path / "c.png", mode="grad")
+    g = pd.DataFrame([{"run": r, "t": t, "kind": kd, "rel_error_median": np.random.rand(), "cos_mean": np.random.rand()}
+                      for r in ("real", "ci") for t in (0.2, 1.0) for kd in ("independent", "co-occur more than chance")
+                      for _ in range(3)])
+    P.plot_gradient_groups(g, tmp_path / "g.png")
+    assert written(tmp_path / "c.png") and written(tmp_path / "g.png")
     assert written(tmp_path / "a.png") and written(tmp_path / "b.png")
 
 
@@ -151,3 +168,8 @@ def test_true_log_probs_sum():
     expect = [d["single_1"][0, 1, 5, a, (cell >> a) & 1] for a in range(3)]
     assert np.allclose(singles, expect) and np.isclose(prod, sum(expect))
     assert np.isclose(joint, d["joint_1"][0, 1, 5, cell])
+
+
+def test_lift_vs_gap_by_t(tmp_path):
+    P.plot_lift_vs_gap_by_t(LABELS, by_group(0), by_group(1), tmp_path / "l.png")
+    assert written(tmp_path / "l.png")

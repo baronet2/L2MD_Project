@@ -161,6 +161,33 @@ def subset_log_probs(net, layout, x1, x0, t, subset, batch=500, dev="cuda"):
     return torch.cat(joint), torch.cat(prod), torch.cat(single)
 
 
+def gradient_parts(net, layout, x1, x0, t, subset, cells, batch=200, dev="cuda"):
+    """Guidance directions at each image's cell (bit i = value of attribute subset[i]), w.r.t. the noisy image:
+    g_i = grad log p(a_i | x_t), the product's sum_i g_i and the joint's grad log p(a_1..a_k | x_t). Returns
+    per-image norms: norm_single (N, k), norm_prod, norm_joint, norm_diff = ||joint - product|| and the cosine
+    between the joint and product directions. The net must be in eval mode, so images do not interact."""
+    k = len(subset)
+    s = [tuple(p) for p in layout.subsets[k]].index(tuple(subset))
+    parts = {key: [] for key in ("norm_single", "norm_prod", "norm_joint", "norm_diff", "cos")}
+    for i in range(0, len(x1), batch):
+        xt = noisy(to_float(x1[i:i + batch].to(dev)), t, x0[i:i + batch].to(dev)).requires_grad_()
+        c = torch.as_tensor(cells[i:i + batch], device=dev)
+        bits = (c[:, None] >> torch.arange(k, device=dev)) & 1                                    # (B, k)
+        single_lp, joint_lp = log_probs(net(xt), layout)
+        lp_single = single_lp[:, list(subset)].gather(-1, bits[..., None])[..., 0]                # (B, k)
+        lp_joint = joint_lp[k][:, s].gather(1, c[:, None])[:, 0]                                  # (B,)
+        g_single = [torch.autograd.grad(lp_single[:, a].sum(), xt, retain_graph=True)[0].flatten(1)
+                    for a in range(k)]
+        g_joint = torch.autograd.grad(lp_joint.sum(), xt)[0].flatten(1)
+        g_prod = sum(g_single)
+        parts["norm_single"].append(torch.stack([g.norm(dim=1) for g in g_single], 1).cpu())
+        parts["norm_prod"].append(g_prod.norm(dim=1).cpu())
+        parts["norm_joint"].append(g_joint.norm(dim=1).cpu())
+        parts["norm_diff"].append((g_joint - g_prod).norm(dim=1).cpu())
+        parts["cos"].append(torch.nn.functional.cosine_similarity(g_joint, g_prod, dim=1).detach().cpu())
+    return {key: torch.cat(v).detach().numpy() for key, v in parts.items()}
+
+
 def pick_subsets(table, heads, n_per_k, min_n=1000):
     """Subsets for the per-subset figures, chosen from the training-label table only, never from test results.
     Strength of a subset = max |log lift| over its cells with >= min_n training images. Per size k with
@@ -203,9 +230,23 @@ def run_pairs(args):
         print("wrote", out / f"{name}.npz", flush=True)
 
 
-def pick_by_gain(gains, n_per_k):
+# CelebA attributes that are near mutually exclusive by definition; a subset holding two from one group shows
+# how the labels were defined, not a dependence learned from faces.
+REDUNDANT_GROUPS = [
+    ["Black_Hair", "Blond_Hair", "Brown_Hair", "Gray_Hair", "Bald"],
+    ["Straight_Hair", "Wavy_Hair", "Bald"],
+    ["No_Beard", "Goatee", "Mustache"],
+]
+
+
+def redundant_index_groups(attr_names):
+    return [{attr_names.index(a) for a in group} for group in REDUNDANT_GROUPS]
+
+
+def pick_by_gain(gains, n_per_k, exclusive=()):
     """gains: {k: (subsets (S, k), mean gain per subset (S,))}. Per size k, the n_per_k[k] subsets with the
-    largest gain, skipping any that shares an attribute with one already picked."""
+    largest gain, skipping any that shares an attribute with one already picked or holds two attributes of one
+    `exclusive` group (sets of attribute indices, e.g. redundant_index_groups)."""
     out, used = [], set()
     for k, n in n_per_k.items():
         subs, gain = gains[k]
@@ -214,7 +255,8 @@ def pick_by_gain(gains, n_per_k):
             attrs = tuple(int(a) for a in subs[s])
             if picked == n:
                 break
-            if used.isdisjoint(attrs):
+            redundant = any(len(group.intersection(attrs)) > 1 for group in exclusive)
+            if used.isdisjoint(attrs) and not redundant:
                 out.append((attrs, "top gain"))
                 used.update(attrs)
                 picked += 1
@@ -247,7 +289,8 @@ def run_subsets(args):
         picked = pick_subsets(pd.read_csv(args.table), layout.subsets, {2: (2, 1), 3: (2, 1), 4: (2, 2)})
     else:
         gains = train_gains(args.name, args.heads, args.select_t, args.data, args.n_select)
-        picked = pick_by_gain(gains, {2: 3, 3: 3, 4: 4})
+        names = [str(n) for n in np.load(args.data)["attr_names"]]
+        picked = pick_by_gain(gains, {2: 3, 3: 3, 4: 4}, redundant_index_groups(names))
         for subset, _ in picked:
             k = len(subset)
             s = [tuple(p) for p in gains[k][0]].index(subset)
@@ -273,20 +316,54 @@ def run_subsets(args):
     print("wrote", path, flush=True)
 
 
+LIFT_KINDS = {"co-occur more than chance": lambda lift: lift >= np.log(2),
+              "co-occur less than chance": lambda lift: lift <= -np.log(2),
+              "independent": lambda lift: np.abs(lift) <= 0.05}
+
+
+def pick_by_lift(table, heads, sizes=(2, 4), seed=0, min_n=1000, exclusive=()):
+    """Example groups chosen from the training-label counts only, never from classifier output: for each size
+    and each kind in LIFT_KINDS, one random group (subset and cell) with >= min_n training images, a joint
+    output, and no two attributes of one `exclusive` group. Returns [(subset, cell, kind, log_lift)]."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for kind, rule in LIFT_KINDS.items():
+        for k in sizes:
+            with_head = {"-".join(map(str, s)) for s in heads[k]}
+            t = table[(table.k == k) & (table.n >= min_n) & table.subset.isin(with_head) & rule(table.log_lift)]
+            ok = [not any(len(g.intersection(int(a) for a in s.split("-"))) > 1 for g in exclusive) for s in t.subset]
+            row = t[ok].iloc[rng.integers(sum(ok))]
+            out.append((tuple(int(a) for a in row.subset.split("-")), int(row.cell), kind, float(row.log_lift)))
+    return out
+
+
 def run_examples(args):
-    """Data for the example figures: subsets picked by the real classifier's gain on training images at t = 1
-    (pick_by_gain), then on every test image, for the real and the control classifier at each t: joint and
-    product log-probs of every cell and the single outputs' log-probs. Arrays are (run, t, image, ...)."""
-    gains = train_gains(args.real, args.heads, 1.0, args.data, args.n_select)
-    picked = pick_by_gain(gains, {2: 2, 3: 2, 4: 2})
+    """Data for the example figures. --pick gain: per size the 2 subsets with the largest gain of the real
+    classifier on training images at t = select_t (pick_by_gain). --pick lift: random groups by their
+    training-label lift (pick_by_lift), and for every test image with the group's pattern the guidance
+    directions of the real classifier at each t (gradient_parts). Then on every test image, for the real and the
+    control classifier at each t: joint and product log-probs of every cell and the single outputs' log-probs.
+    Arrays are (run, t, image, ...)."""
+    names = [str(n) for n in np.load(args.data)["attr_names"]]
+    groups = redundant_index_groups(names)
+    arrays = {}
+    if args.pick == "lift":
+        _, layout, _ = load_checkpoint(RUNS / args.real / f"{model_key(1.0, args.heads)}.pt")
+        lift_picks = pick_by_lift(pd.read_csv(args.table), layout.subsets, exclusive=groups)
+        picked = [(s, kind) for s, _, kind, _ in lift_picks]
+        arrays["group_cells"] = np.array([c for _, c, _, _ in lift_picks])
+        arrays["lifts"] = np.array([lift for _, _, _, lift in lift_picks])
+    else:
+        gains = train_gains(args.real, args.heads, args.select_t, args.data, args.n_select)
+        picked = pick_by_gain(gains, {2: 2, 3: 2, 4: 2}, groups)
+    for subset, kind in picked:
+        print(f"picked {subset} ({kind})", flush=True)
     x1, attrs, x0 = load_test(args.data, seed=0)
     runs, ts = [args.real, args.control], [float(t) for t in args.ts.split(",")]
-    arrays = {"runs": np.array(runs), "ts": np.array(ts),
-              "subsets": np.array(["-".join(map(str, s)) for s, _ in picked])}
+    arrays.update({"runs": np.array(runs), "ts": np.array(ts),
+                   "subsets": np.array(["-".join(map(str, s)) for s, _ in picked]),
+                   "kinds": np.array([kind for _, kind in picked])})
     for j, (subset, _) in enumerate(picked):
-        k = len(subset)
-        s = [tuple(p) for p in gains[k][0]].index(subset)
-        print(f"picked {subset}: train gain at t=1 {gains[k][1][s]:.3f} nats", flush=True)
         arrays[f"cell_{j}"] = cell_index(attrs[:, torch.as_tensor(subset, device=attrs.device)]).cpu().numpy()
     for r, run in enumerate(runs):
         for i, t in enumerate(ts):
@@ -295,10 +372,48 @@ def run_examples(args):
                 for key, lp in zip(("joint", "prod", "single"), subset_log_probs(net, layout, x1, x0, t, subset)):
                     shape = (len(runs), len(ts), *lp.shape)
                     arrays.setdefault(f"{key}_{j}", np.zeros(shape, np.float32))[r, i] = lp.numpy()
+                if args.pick == "lift" and r == 0:
+                    idx = np.nonzero(arrays[f"cell_{j}"] == arrays["group_cells"][j])[0]
+                    arrays[f"grad_index_{j}"] = idx
+                    parts = gradient_parts(net, layout, x1[idx], x0[idx], t, subset, arrays[f"cell_{j}"][idx])
+                    for key, v in parts.items():
+                        arrays.setdefault(f"grad_{key}_{j}", np.zeros((len(ts), *v.shape), np.float32))[i] = v
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    np.savez(out / "examples.npz", **arrays)
-    print("wrote", out / "examples.npz", flush=True)
+    np.savez(out / args.out_name, **arrays)
+    print("wrote", out / args.out_name, flush=True)
+
+
+def run_gradient_groups(args):
+    """Aggregate guidance-direction comparison: n_groups random groups per LIFT_KINDS kind (sizes 2-4, from the
+    training-label table), up to n_img test images with each group's pattern, real and control classifier, each t.
+    Writes per group and t the median relative error ||joint - product|| / ||joint|| and the mean cosine."""
+    names = [str(n) for n in np.load(args.data)["attr_names"]]
+    table = pd.read_csv(args.table)
+    _, layout, _ = load_checkpoint(RUNS / args.real / f"{model_key(1.0, args.heads)}.pt")
+    picks = []
+    for seed in range(args.n_groups):
+        picks += pick_by_lift(table, layout.subsets, sizes=(2 + seed % 3,), seed=seed,
+                              exclusive=redundant_index_groups(names))
+    picks = list(dict.fromkeys(picks))                              # the same group can come up twice
+    x1, attrs, x0 = load_test(args.data, seed=0)
+    rows = []
+    for run in (args.real, args.control):
+        for t in [float(t) for t in args.ts.split(",")]:
+            net, layout, _ = load_checkpoint(RUNS / run / f"{model_key(t, args.heads)}.pt")
+            for subset, cell, kind, lift in picks:
+                cells = cell_index(attrs[:, torch.as_tensor(subset, device=attrs.device)]).cpu().numpy()
+                idx = np.nonzero(cells == cell)[0][:args.n_img]
+                p = gradient_parts(net, layout, x1[idx], x0[idx], t, subset, cells[idx])
+                rows.append({"run": run, "t": t, "kind": kind, "k": len(subset), "subset": "-".join(map(str, subset)),
+                             "cell": cell, "log_lift": lift, "n": len(idx),
+                             "rel_error_median": float(np.median(p["norm_diff"] / p["norm_joint"])),
+                             "cos_mean": float(p["cos"].mean())})
+            print(f"{run} t={t}: done", flush=True)
+    out = Path(args.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(rows).to_csv(out / "gradient_groups.csv", index=False)
+    print("wrote", out / "gradient_groups.csv", flush=True)
 
 
 def evaluate(name, heads, table, ts, data, labels_test=None, seed=0):
@@ -444,6 +559,20 @@ def main():
     exs.add_argument("--n_select", type=int, default=20000)
     exs.add_argument("--data", default="data/celeba/celeba64.npz")
     exs.add_argument("--out_dir", default="results/celeba/independence/subsets")
+    exs.add_argument("--out_name", default="examples.npz")
+    exs.add_argument("--select_t", type=float, default=1.0, help="noise level of the training-image gain")
+    exs.add_argument("--pick", choices=["gain", "lift"], default="gain")
+    exs.add_argument("--table", default="results/celeba/independence/label_table.csv.gz")
+    ggs = sub.add_parser("gradient_groups", help="step 2: joint vs product guidance directions, random groups")
+    ggs.add_argument("--real", default="celeba_aug")
+    ggs.add_argument("--control", default="ci_aug")
+    ggs.add_argument("--heads", default="sample1000")
+    ggs.add_argument("--ts", default="0.2,0.4,0.6,0.8,0.9,1.0")
+    ggs.add_argument("--n_groups", type=int, default=30, help="random groups per kind")
+    ggs.add_argument("--n_img", type=int, default=200)
+    ggs.add_argument("--table", default="results/celeba/independence/label_table.csv.gz")
+    ggs.add_argument("--data", default="data/celeba/celeba64.npz")
+    ggs.add_argument("--out_dir", default="results/celeba/independence/subsets")
     prs = sub.add_parser("pairs", help="step 2 figure data: per-image joint and product probabilities of pairs")
     prs.add_argument("--names", default="celeba_aug,ci_aug", help="classifier runs (real, control)")
     prs.add_argument("--heads", default="sample1000")
@@ -454,6 +583,8 @@ def main():
     args = ap.parse_args()
     if args.cmd == "labels":
         run_labels(args)
+    elif args.cmd == "gradient_groups":
+        run_gradient_groups(args)
     elif args.cmd == "examples":
         run_examples(args)
     elif args.cmd == "subsets":

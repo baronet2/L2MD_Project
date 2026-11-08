@@ -4,7 +4,9 @@
 
 Every method starts from the same noise x0. Samples are judged by the attribute classifier
 (the analogue of flowtoy's "which blob did it land on"), and realism is measured by KID against
-real images that carry both labels.
+real images that carry both labels. These two follow Ethan's setup: the reference set includes training images
+and the judge is the classifier that filtered them. Also recorded, independent of training: KID against val+test
+images with both CelebA labels, and the fractions under a second judge (--judge2, default celeba_aug).
 """
 import argparse
 import json
@@ -17,7 +19,7 @@ import torch
 import torchvision.utils as vutils
 
 from celebaflow.classifier import load_classifier, predict
-from celebaflow.data import PAIRS, CelebA64, pair_names, to_uint8
+from celebaflow.data import PAIRS, SPLITS, CelebA64, pair_names, to_uint8
 from celebaflow.fid import Inception, kid
 from celebaflow.sample import compose, generate, model_velocity
 from celebaflow.unet import load_ema
@@ -156,6 +158,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--classifier", default="celeba", help="classifier run name; its t=1 model is the judge")
     ap.add_argument("--classifier_heads", default="sample1000")
+    ap.add_argument("--judge2", default="celeba_aug", help="second judge, not used to filter the training images")
     ap.add_argument("--data", default="data/celeba/celeba64.npz")
     ap.add_argument("--n", type=int, default=5000)
     ap.add_argument("--n_steps", type=int, default=100)
@@ -176,6 +179,13 @@ def main():
     f_real = inc.features(real_ab)
     real_cats = categorize(predict(clf, clf_layout, real_ab), tests)
     print(f"real {names} images: {len(real_ab)}  classifier on them: {real_cats}", flush=True)
+    heldout = torch.from_numpy(np.load(args.data)["split"] != SPLITS["train"])
+    real_heldout = ds.images[ds.pair_labels(pair).all(1) & heldout]
+    f_heldout = inc.features(real_heldout)
+    clf2, clf2_layout, attr_names2 = load_classifier(args.judge2, 1.0, args.classifier_heads)
+    tests2 = label_tests(pair, attr_names2)
+    heldout_cats = categorize(predict(clf2, clf2_layout, real_heldout), tests2)
+    print(f"held-out {names} images: {len(real_heldout)}  judge2 on them: {heldout_cats}", flush=True)
 
     g = torch.Generator(device="cuda").manual_seed(0)
     x0 = torch.randn(args.n, 3, 64, 64, device="cuda", generator=g)
@@ -184,8 +194,11 @@ def main():
     for name, vfn in methods.items():
         x = to_uint8(generate(vfn, x0, n_steps=args.n_steps))
         samples[name] = x
+        feats = inc.features(x)
         results[name] = {"categories": categorize(predict(clf, clf_layout, x), tests),
-                         "kid_vs_real_AB": kid(inc.features(x), f_real)}
+                         "kid_vs_real_AB": kid(feats, f_real),
+                         "categories_judge2": categorize(predict(clf2, clf2_layout, x), tests2),
+                         "kid_vs_heldout_AB": kid(feats, f_heldout)}
         r = results[name]
         print(f"{name:24s} " + " ".join(f"{k} {v:.3f}" for k, v in r["categories"].items())
               + f"  KID {r['kid_vs_real_AB'] * 1e3:.2f}e-3", flush=True)
@@ -207,6 +220,7 @@ def main():
         fn = re.sub(r"[=(){},]", "", name).replace(" ", "_")
         vutils.save_image(x[:64].float() / 255, out / f"grid_{fn}.png", nrow=8)
     json.dump({"pair": pair, "names": names, "real_AB": {"n": len(real_ab), "classifier": real_cats},
+               "heldout_AB": {"n": len(real_heldout), "judge2": heldout_cats, "judge2_name": args.judge2},
                "results": results, "traj_A&B": {m: {str(t): c["A & B"] for t, c in v.items()} for m, v in traj_cats.items()},
                "train_args": ck["args"], "step": ck["step"]}, open(out / "results.json", "w"), indent=2)
 

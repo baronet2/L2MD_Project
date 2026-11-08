@@ -132,12 +132,40 @@ are small (median Δ ≤ 0.02); `aug/fig18` relates the per-group gap to the cou
 show per-image log-probs and guidance gradients.
 
 **Step 3 pilot** (`figures/celeba/step3/`, 500 samples per cell, one seed, 3 groups; hit-rate SE ≈ 0.02):
-balanced design, joint vs product hit rate at the same w (KID within 0.004): Gray_Hair+Receding_Hairline 0.78 vs 0.69 (w = 8),
-the 4-attribute group 0.86 vs 0.79 (w = 20), the independent pair Pointy_Nose+Smiling 0.66 vs 0.65 (w = 8).
-The natural design shows gaps ≤ 0.03. The separate design is undertrained (hit rate ≤ 0.12 on the dependent
-groups) and favours the joint even on the independent pair, so it does not isolate dependence.
+balanced design, compared at matching KID (from `results/celeba/step3/eval/balanced/cells.csv`):
+- Gray_Hair+Receding_Hairline: joint 0.78 vs product 0.69 at w = 8, where both have KID 0.019.
+- The 4-attribute group: joint w = 12 (hit 0.83, KID 0.029) beats product w = 20 (hit 0.79, KID 0.037).
+  At equal w = 20 the joint has the higher hit rate (0.86 vs 0.79) and the higher KID (0.041 vs 0.037).
+- The independent pair Pointy_Nose+Smiling: joint − product is between −0.006 and +0.014 across the six w,
+  and 0.672 vs 0.672 in the switch run (1,000 samples).
+
+The w values above were picked after seeing the results, so the 12-group run uses new noise and a summary fixed
+in advance (below). The natural design shows gaps ≤ 0.03, but it almost never trains the joint condition
+(`results/celeba/step3/natural/labels_summary.json`: the exact Gray_Hair+Receding_Hairline reveal is 0.02% of
+examples, the 4-attribute one 0%). So its gaps test whether the label encoding composes, not whether dependence
+matters. The separate design is undertrained (hit rate ≤ 0.12 on the dependent groups) and favours the joint
+even on the independent pair, so it does not isolate dependence.
 
 Design (c) is dropped from further runs. Its product sums k + 1 separately trained networks while its joint uses
 2, so the unconditional fields don't match (`fig7_uncond_mismatch.png`). That mismatch can favour one method
 whatever the labels' dependence: in the pilot it favoured the joint even on the independent pair. Its pilot
 results stay in `figures/celeba/step3/` as the record.
+
+**Step 3 on all 12 groups** (`figures/celeba/step3/groups.csv`: 6 dependent, 6 independent, k = 2–4; running).
+The natural model from the pilot, and a balanced model trained on all 12 subsets (30k steps), each evaluated with
+1,000 samples per cell from noise seed 1 (the pilot used seed 0), w ∈ {1, 2, 4, 8, 12, 20}. Judge outputs are
+saved per sample (`eval/<design>/probs/`), along with the judge's hit rate on the real reference images. The
+summary is fixed before the results:
+- per group: joint − product hit rate at matched KID, averaged over the KID range both methods reach with
+  w ≥ 2 (`step3_full_plots.matched_kid_gap`);
+- across groups, per design: mean of that gap for dependent minus independent groups, with an exact
+  permutation p-value over the 924 ways to split 12 groups 6/6 (`kind_contrast`).
+Equal-w gaps are reported as secondary. Groups share attributes, so they are not independent units.
+
+**Rerun of Ethan's composition experiment.** The first rerun (`figures/celeba/ethan_repro/`) used equal batch
+fractions and fixed observed labels. That was a mistake: Ethan's arguments are recorded in his `results.json`
+(`group_frac 0.15,0.3,0.3,0.25`, `--resample_obs`). With fixed observed labels only 73 of 587 Blond+Male training
+images ever showed both labels. The rerun with his arguments and training seeds 0–2 is in
+`figures/celeba/ethan_cfg/` (running). Besides his measures (KID against all clean A&B images, training images
+included; judged by the classifier that filtered them), it records KID against val+test A&B images and the
+`celeba_aug` judge. His runs also record `keep_joint: 1.0`, an option neither branch's code has.

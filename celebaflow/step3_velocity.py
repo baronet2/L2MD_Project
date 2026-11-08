@@ -81,6 +81,7 @@ def main():
     p.add_argument("--groups", default="figures/celeba/step3/groups.csv")
     p.add_argument("--ws", default="1,8")
     p.add_argument("--n", type=int, default=200)
+    p.add_argument("--noise_seed", type=int, default=0)
     p.add_argument("--n_steps", type=int, default=100)
     p.add_argument("--out", required=True)
     args = p.parse_args()
@@ -89,7 +90,7 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     json.dump(vars(args), open(out.with_suffix(".json"), "w"), indent=1)
     model = load_ema(args.model)[0]
-    x0 = fixed_noise(args.n).cuda()           # same seed as the evaluation noise
+    x0 = fixed_noise(args.n, args.noise_seed).cuda()
     rows = []
     for g in pd.read_csv(args.groups).itertuples():
         lits = group_literals(g.subset, g.cell)

@@ -80,13 +80,17 @@ def uncond_mismatch(terms, base, x0, n_steps=100, names=None):
     return rows
 
 
-def evaluate_cell(imgs, literals, judge, features, ref_feats, min_fid=2000):
-    """judge: uint8 images -> (N, 40) probabilities; features: uint8 images -> Inception features."""
+def evaluate_cell(imgs, literals, judge, features, ref_feats, min_fid=2000, probs_path=None):
+    """judge: uint8 images -> (N, 40) probabilities; features: uint8 images -> Inception features.
+    probs_path: also save the judge's per-sample probabilities there (float16), for paired tests."""
     feats = features(imgs)
+    probs = judge(imgs)
+    if probs_path is not None:
+        np.save(probs_path, probs.numpy().astype(np.float16))
     score = None
     if len(ref_feats) >= min_fid:
         score = frechet_distance(*stats(feats), *stats(ref_feats))
-    return {"hit_rate": hit_rate(judge(imgs), literals), "kid": kid(feats, ref_feats), "fid": score,
+    return {"hit_rate": hit_rate(probs, literals), "kid": kid(feats, ref_feats), "fid": score,
             "n_samples": len(imgs)}
 
 
@@ -123,6 +127,7 @@ def main():
     p.add_argument("--ws", default="1,1.5,2,3,4,5,6,8,10,12,15,20")
     p.add_argument("--grid_ws", default="1,3,8")
     p.add_argument("--n", type=int, default=2000)
+    p.add_argument("--noise_seed", type=int, default=0)
     p.add_argument("--n_steps", type=int, default=100)
     p.add_argument("--n_diag", type=int, default=200, help="samples for the w = 1 trajectory diagnostics")
     p.add_argument("--judge", default="celeba_aug")
@@ -135,6 +140,7 @@ def main():
 
     out = Path(args.out) / args.design
     (out / "grids").mkdir(parents=True, exist_ok=True)
+    (out / "probs").mkdir(exist_ok=True)
     json.dump(vars(args), open(out / f"args_{args.group_ids or 'all'}.json", "w"), indent=1)
     groups = pd.read_csv(args.groups)
     if args.group_ids:
@@ -145,7 +151,7 @@ def main():
     net, layout, _ = load_classifier(args.judge, 1.0)
     judge = lambda imgs: predict(net, layout, imgs).cpu()
     inc = Inception()
-    x0 = fixed_noise(args.n).cuda()
+    x0 = fixed_noise(args.n, args.noise_seed).cuda()
 
     cells_path = out / "cells.csv"
     done = set()
@@ -157,6 +163,7 @@ def main():
         gm = group_models(models, subset)
         ref = valtest_reference(args.data, lits)
         ref_feats = inc.features(ref)
+        hit_real = hit_rate(judge(ref), lits)         # the judge's rate on real images of the group
         grids = {"real": ref[:16]}
         for method in ("product", "joint"):
             terms = guidance_terms(gm, lits, method)
@@ -166,7 +173,9 @@ def main():
                 t0 = time.time()
                 imgs = to_uint8(generate(velocity(terms, w, base), x0, args.n_steps))
                 row = {"design": args.design, "group": g.name, "kind": g.kind, "k": g.k, "method": method, "w": w,
-                       "n_real": len(ref), **evaluate_cell(imgs, lits, judge, inc.features, ref_feats),
+                       "n_real": len(ref), "hit_real": hit_real,
+                       **evaluate_cell(imgs, lits, judge, inc.features, ref_feats,
+                                       probs_path=out / "probs" / f"{g.name}__{method}_w{w:g}.npy"),
                        "seconds": round(time.time() - t0, 1)}
                 print(json.dumps(row), flush=True)
                 pd.DataFrame([row]).to_csv(cells_path, mode="a", header=not cells_path.exists(), index=False)

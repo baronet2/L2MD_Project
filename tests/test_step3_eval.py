@@ -78,3 +78,12 @@ def test_evaluate_cell_fid_only_with_enough_real_images():
     assert abs(small["kid"]) < 0.05
     big = evaluate_cell(imgs, {0: False}, judge, features, rng.normal(size=(2000, 8)))
     assert big["hit_rate"] == 0.0 and big["fid"] is not None
+
+
+def test_evaluate_cell_saves_per_sample_probs(tmp_path):
+    from celebaflow.step3_eval import evaluate_cell
+    rng = np.random.default_rng(0)
+    probs = torch.rand(50, 40)
+    evaluate_cell(torch.zeros(50, 3, 64, 64, dtype=torch.uint8), {0: True}, lambda x: probs,
+                  lambda x: rng.normal(size=(len(x), 8)), rng.normal(size=(100, 8)), probs_path=tmp_path / "p.npy")
+    assert np.allclose(np.load(tmp_path / "p.npy"), probs.numpy(), atol=1e-3)

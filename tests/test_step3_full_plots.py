@@ -44,3 +44,20 @@ def test_repro_seeds(tmp_path):
     assert np.isclose(paired.loc[("pair_bal_pj0.1", 2.0), "hit_diff_mean"], 0.2)
     F.plot_repro_seeds(table, tmp_path / "s.png")
     assert written(tmp_path / "s.png")
+
+
+def test_matched_kid_gap():
+    # joint lies 0.1 above product at every KID on the w >= 2 branch; the w = 1 point is ignored
+    rows = [{"design": "balanced", "group": "g", "kind": "dependent", "k": 2, "method": m, "w": w,
+             "kid": kid, "hit_rate": kid * 10 + (0.1 if m == "joint" else 0.0) + (0.5 if w == 1 else 0.0)}
+            for m in ("product", "joint") for w, kid in ((1.0, 0.03), (2.0, 0.01), (4.0, 0.02), (8.0, 0.04))]
+    s = F.matched_kid_gap(pd.DataFrame(rows))
+    assert np.isclose(s.matched_gap.iloc[0], 0.1)
+
+
+def test_kind_contrast_exact_permutation():
+    s = pd.DataFrame({"design": "b", "group": list("abcdef"), "matched_gap": [3, 2, 1, 0, 0, 0],
+                      "kind": ["dependent"] * 3 + ["independent"] * 3})
+    r = F.kind_contrast(s).iloc[0]
+    assert np.isclose(r.contrast, 2.0)
+    assert np.isclose(r.p_permutation, 2 / 20)      # only this split and its mirror reach |2|

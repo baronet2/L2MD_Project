@@ -1,19 +1,21 @@
 """Figures and tables for the follow-up runs: step 3 on all 12 groups, the guidance-field measurement, and
 Ethan's composition rerun over three training seeds. Reads saved tables only; the printed tables are the evidence.
 
-    python -m celebaflow.step3_full_plots     # writes figures/celeba/step3_full/*.png, ethan_repro/seeds.png
+    python -m celebaflow.step3_full_plots     # writes figures/celeba/step3_full/*.png, ethan_cfg/seeds*.png
 """
 import argparse
+import itertools
 import json
 import math
 import re
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 
 from celebaflow.independence_plots import BLUE, MUTED, ORANGE, _save
-from celebaflow.step3_plots import DESIGNS, METHODS, group_label, load_cells, repro_curves
+from celebaflow.step3_plots import DESIGNS, METHODS, group_label, load_cells
 
 KIND_COLORS = {"dependent": BLUE, "independent": ORANGE}
 
@@ -30,6 +32,44 @@ def hit_gap(cells):
     out["se_diff"] = ((hp * (1 - hp) + hj * (1 - hj)) / n) ** 0.5
     out["kid_diff"] = wide["kid"]["joint"] - wide["kid"]["product"]
     return out
+
+
+def matched_kid_gap(cells, min_w=2.0, n_grid=50):
+    """The pre-specified per-group summary: joint − product hit rate at matched KID, averaged over the KID range
+    both methods cover with w ≥ min_w (below w = 2 KID falls with w, above it rises). Hit rate is interpolated
+    linearly in KID. NaN when the two ranges do not overlap."""
+    rows = []
+    for (d, g), r in cells[cells.w >= min_w].groupby(["design", "group"], sort=False):
+        curve = {m: r[r.method == m].sort_values("kid") for m in ("product", "joint")}
+        lo = max(c.kid.min() for c in curve.values())
+        hi = min(c.kid.max() for c in curve.values())
+        gap = float("nan")
+        if lo < hi:
+            grid = np.linspace(lo, hi, n_grid)
+            at = lambda c: np.interp(grid, c.kid, c.hit_rate)
+            gap = float(np.mean(at(curve["joint"]) - at(curve["product"])))
+        rows.append({"design": d, "group": g, "kind": r.kind.iloc[0], "k": r.k.iloc[0], "matched_gap": gap,
+                     "kid_lo": lo, "kid_hi": hi})
+    return pd.DataFrame(rows)
+
+
+def kind_contrast(summary):
+    """Per design: mean matched gap of dependent minus independent groups, with an exact two-sided permutation
+    p-value over all relabellings of which groups are dependent."""
+    rows = []
+    for d, r in summary.dropna(subset=["matched_gap"]).groupby("design"):
+        gaps, dep = r.matched_gap.to_numpy(), (r.kind == "dependent").to_numpy()
+        stat = lambda mask: gaps[mask].mean() - gaps[~mask].mean()
+        observed = stat(dep)
+        perms = []
+        for idx in itertools.combinations(range(len(gaps)), int(dep.sum())):
+            mask = np.zeros(len(gaps), bool)
+            mask[list(idx)] = True
+            perms.append(stat(mask))
+        p = float(np.mean(np.abs(perms) >= abs(observed) - 1e-12))
+        rows.append({"design": d, "n_dependent": int(dep.sum()), "n_independent": int((~dep).sum()),
+                     "contrast": observed, "p_permutation": p})
+    return pd.DataFrame(rows)
 
 
 def plot_hit_vs_kid_wrapped(cells, design, out, ncols=4):
@@ -104,43 +144,52 @@ def velocity_summary(table):
 
 
 def repro_table(repro_dir):
-    """Long table (run, seed, method, w, kid, hit) from every composition results.json under repro_dir."""
+    """Long table (run, seed, method, w, kid, hit, kid_heldout, hit_judge2) from every composition results.json
+    under repro_dir. kid/hit follow Ethan's setup; kid_heldout/hit_judge2 (NaN for older runs) use val+test
+    images and the second judge."""
     rows = []
     for path in sorted(Path(repro_dir).glob("*/results.json")):
         name = path.parent.name
         m = re.fullmatch(r"(.*_pj[\d.]+)(?:_s(\d+))?", name)              # <run>[_s<seed>], seed 0 if absent
-        run, seed = m.group(1), m.group(2) or "0"
-        for method, pts in repro_curves(json.load(open(path))).items():
-            rows += [{"run": run, "seed": int(seed), "method": method, "w": w, "kid": k, "hit": h} for k, h, w in pts]
-    return pd.DataFrame(rows)
+        run, seed = m.group(1), int(m.group(2) or 0)
+        for key, r in json.load(open(path))["results"].items():
+            for method, prefix in (("product", "naive A+B"), ("joint", "direct y={A,B}")):
+                if key.startswith(prefix):
+                    rows.append({"run": run, "seed": seed, "method": method,
+                                 "w": float(key.split("w=")[1].rstrip(")")),
+                                 "kid": r["kid_vs_real_AB"], "hit": r["categories"]["A & B"],
+                                 "kid_heldout": r.get("kid_vs_heldout_AB", np.nan),
+                                 "hit_judge2": r.get("categories_judge2", {}).get("A & B", np.nan)})
+    return pd.DataFrame(rows).sort_values(["run", "seed", "method", "w"], ignore_index=True)
 
 
-def plot_repro_seeds(table, out):
+def plot_repro_seeds(table, out, kid="kid", hit="hit", xlabel="KID vs real A&B images",
+                     ylabel="fraction judged A & B"):
     """Hit rate vs KID per run: mean over seeds (line) and each seed (faint points)."""
     runs = list(dict.fromkeys(table.run))
     fig, axes = plt.subplots(1, len(runs), figsize=(2.8 * len(runs), 2.6), squeeze=False)
     for ax, run in zip(axes[0], runs):
         for method, color in METHODS.items():
-            r = table[(table.run == run) & (table.method == method)]
-            ax.scatter(r.kid, r.hit, s=6, color=color, alpha=0.3, lw=0)
-            mean = r.groupby("w")[["kid", "hit"]].mean()
-            ax.plot(mean.kid, mean.hit, "-o", color=color, ms=3, lw=1.5, label=method)
+            r = table[(table.run == run) & (table.method == method)].rename(columns={kid: "x", hit: "y"})
+            ax.scatter(r.x, r.y, s=6, color=color, alpha=0.3, lw=0)
+            mean = r.groupby("w")[["x", "y"]].mean()
+            ax.plot(mean.x, mean.y, "-o", color=color, ms=3, lw=1.5, label=method)
             for w, p in mean.iterrows():
-                ax.annotate(f"{w:g}", (p.kid, p.hit), fontsize=6, color=MUTED, xytext=(2, -7),
+                ax.annotate(f"{w:g}", (p.x, p.y), fontsize=6, color=MUTED, xytext=(2, -7),
                             textcoords="offset points")
         n_seeds = table[table.run == run].seed.nunique()
         ax.set_title(f"{run.replace('_bal_pj', ', balanced, pj ')} ({n_seeds} seeds)", fontsize=8)
-        ax.set_xlabel("KID vs real A&B images")
-    axes[0, 0].set_ylabel("fraction judged A & B")
+        ax.set_xlabel(xlabel)
+    axes[0, 0].set_ylabel(ylabel)
     axes[0, 0].legend(fontsize=7, loc="lower right")
     _save(fig, out)
 
 
-def repro_paired(table):
+def repro_paired(table, kid="kid", hit="hit"):
     """Per run and w: joint − product hit and KID for each seed, and how many seeds favour the joint."""
-    wide = table.pivot_table(index=["run", "w", "seed"], columns="method", values=["hit", "kid"])
-    d = pd.DataFrame({"hit_diff": wide["hit"]["joint"] - wide["hit"]["product"],
-                      "kid_diff": wide["kid"]["joint"] - wide["kid"]["product"]}).reset_index()
+    wide = table.pivot_table(index=["run", "w", "seed"], columns="method", values=[hit, kid])
+    d = pd.DataFrame({"hit_diff": wide[hit]["joint"] - wide[hit]["product"],
+                      "kid_diff": wide[kid]["joint"] - wide[kid]["product"]}).reset_index()
     return d.groupby(["run", "w"]).agg(
         n_seeds=("hit_diff", "count"), hit_diff_mean=("hit_diff", "mean"), hit_diff_min=("hit_diff", "min"),
         hit_diff_max=("hit_diff", "max"), kid_diff_mean=("kid_diff", "mean"),
@@ -151,7 +200,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--full", default="results/celeba/step3_full")
     p.add_argument("--groups", default="figures/celeba/step3/groups.csv")
-    p.add_argument("--repro", default="figures/celeba/ethan_repro")
+    p.add_argument("--repro", default="figures/celeba/ethan_cfg,figures/celeba/ethan_repro", help="comma-separated")
     p.add_argument("--out", default="figures/celeba/step3_full")
     args = p.parse_args()
     out = Path(args.out)
@@ -168,6 +217,10 @@ def main():
         gaps.to_csv(out / "hit_gap.csv", index=False)
         plot_gap_by_group(gaps, pd.read_csv(args.groups), out / "gap_by_group.png")
         print(gaps.round(3).to_string(index=False))
+        summary = matched_kid_gap(cells)
+        summary.to_csv(out / "matched_kid_gap.csv", index=False)
+        print(summary.round(4).to_string(index=False))
+        print(kind_contrast(summary).round(4).to_string(index=False))
     velocity = sorted((full / "velocity").glob("*.csv"))
     if velocity:
         table = pd.concat([pd.read_csv(v) for v in velocity], ignore_index=True)
@@ -176,11 +229,18 @@ def main():
         summary = velocity_summary(table)
         summary.to_csv(out / "velocity_summary.csv")
         print(summary.to_string())
-    table = repro_table(args.repro)
-    if len(table):
-        table.to_csv(Path(args.repro) / "seeds.csv", index=False)
-        plot_repro_seeds(table, Path(args.repro) / "seeds.png")
-        print(repro_paired(table).to_string())
+    for repro in args.repro.split(","):
+        table = repro_table(repro)
+        if not len(table):
+            continue
+        table.to_csv(Path(repro) / "seeds.csv", index=False)
+        plot_repro_seeds(table, Path(repro) / "seeds.png")
+        print(repro, "(Ethan's measures)\n", repro_paired(table).to_string())
+        if table.kid_heldout.notna().any():
+            plot_repro_seeds(table, Path(repro) / "seeds_heldout.png", "kid_heldout", "hit_judge2",
+                             "KID vs held-out A&B images", "fraction judged A & B (second judge)")
+            print(repro, "(held-out KID, second judge)\n",
+                  repro_paired(table, "kid_heldout", "hit_judge2").to_string())
 
 
 if __name__ == "__main__":

@@ -61,3 +61,12 @@ def test_kind_contrast_exact_permutation():
     r = F.kind_contrast(s).iloc[0]
     assert np.isclose(r.contrast, 2.0)
     assert np.isclose(r.p_permutation, 2 / 20)      # only this split and its mirror reach |2|
+
+
+def test_equal_w_gap():
+    gaps = pd.DataFrame({"design": "b", "group": "g", "kind": "dependent", "k": 2,
+                         "w": [1.0, 2.0, 4.0, 8.0, 12.0, 20.0], "hit_diff": [9, 0.1, 0.2, -0.1, 0.2, 9],
+                         "kid_diff": [9, 0.0, 0.01, 0.0, 0.03, 9]})
+    r = F.equal_w_gap(gaps, pd.DataFrame({"name": ["g"], "log_lift": [1.5]})).iloc[0]
+    assert np.isclose(r.mean_gap, 0.1) and np.isclose(r.mean_kid_diff, 0.01)   # w = 1 and 20 left out
+    assert (r.n_joint_ahead, r.n_w, r.log_lift) == (3, 4, 1.5)

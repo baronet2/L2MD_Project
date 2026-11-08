@@ -36,8 +36,9 @@ def hit_gap(cells):
 
 def matched_kid_gap(cells, min_w=2.0, n_grid=50):
     """The pre-specified per-group summary: joint − product hit rate at matched KID, averaged over the KID range
-    both methods cover with w ≥ min_w (below w = 2 KID falls with w, above it rises). Hit rate is interpolated
-    linearly in KID. NaN when the two ranges do not overlap."""
+    both methods cover with w ≥ min_w. Hit rate is interpolated linearly in KID. NaN when the two ranges do not
+    overlap. Caveat: the grid is uniform in KID, so the long w = 12 → 20 segment, where hit rate collapses, can
+    dominate it, and where KID is not monotone in w, sorting by KID mixes the w order; see equal_w_gap."""
     rows = []
     for (d, g), r in cells[cells.w >= min_w].groupby(["design", "group"], sort=False):
         curve = {m: r[r.method == m].sort_values("kid") for m in ("product", "joint")}
@@ -70,6 +71,17 @@ def kind_contrast(summary):
         rows.append({"design": d, "n_dependent": int(dep.sum()), "n_independent": int((~dep).sum()),
                      "contrast": observed, "p_permutation": p})
     return pd.DataFrame(rows)
+
+
+def equal_w_gap(gaps, groups, ws=(2.0, 4.0, 8.0, 12.0)):
+    """Exploratory, chosen after seeing the results: per (design, group), the mean joint − product hit rate over
+    the w in ws, how many of those w the joint is ahead at, and the group's label log-lift
+    log P(S) − Σ log P(a)."""
+    r = gaps[gaps.w.isin(ws)]
+    out = r.groupby(["design", "group", "kind", "k"], sort=False).agg(
+        mean_gap=("hit_diff", "mean"), mean_kid_diff=("kid_diff", "mean"),
+        n_joint_ahead=("hit_diff", lambda d: int((d > 0).sum())), n_w=("hit_diff", "size")).reset_index()
+    return out.merge(groups[["name", "log_lift"]].rename(columns={"name": "group"}), on="group")
 
 
 def plot_hit_vs_kid_wrapped(cells, design, out, ncols=4):
@@ -221,6 +233,9 @@ def main():
         summary.to_csv(out / "matched_kid_gap.csv", index=False)
         print(summary.round(4).to_string(index=False))
         print(kind_contrast(summary).round(4).to_string(index=False))
+        by_w = equal_w_gap(gaps, pd.read_csv(args.groups)).sort_values(["design", "kind", "log_lift"])
+        by_w.to_csv(out / "equal_w_gap.csv", index=False)
+        print(by_w.round(4).to_string(index=False))
     velocity = sorted((full / "velocity").glob("*.csv"))
     if velocity:
         table = pd.concat([pd.read_csv(v) for v in velocity], ignore_index=True)

@@ -154,7 +154,7 @@ Design (c) is dropped from further runs. Its product sums k + 1 separately train
 whatever the labels' dependence: in the pilot it favoured the joint even on the independent pair. Its pilot
 results stay in `figures/celeba/step3/` as the record.
 
-**Step 3 on all 12 groups** (`figures/celeba/step3/groups.csv`: 6 dependent, 6 independent, k = 2–4; running).
+**Step 3 on all 12 groups** (`figures/celeba/step3/groups.csv`: 6 dependent, 6 independent, k = 2–4).
 The natural model from the pilot, and a balanced model trained on all 12 subsets (30k steps), each evaluated with
 1,000 samples per cell from noise seed 1 (the pilot used seed 0), w ∈ {1, 2, 4, 8, 12, 20}. Judge outputs are
 saved per sample (`eval/<design>/probs/`), along with the judge's hit rate on the real reference images. The
@@ -165,10 +165,42 @@ summary is fixed before the results:
   permutation p-value over the 924 ways to split 12 groups 6/6 (`kind_contrast`).
 Equal-w gaps are reported as secondary. Groups share attributes, so they are not independent units.
 
+Results (`figures/celeba/step3_full/`, tables printed by `python -m celebaflow.step3_full_plots`):
+- Pre-specified test, null in both designs: dependent − independent mean matched-KID gap −0.030 (balanced,
+  p = 0.52) and +0.005 (natural, p = 0.79) (`matched_kid_gap.csv`). The summary was committed before the eval ran.
+  It has a flaw: the uniform KID grid is dominated by the w = 12 → 20 segment where hit rate collapses, so
+  Arched_Eyebrows=0+Bags_Under_Eyes=1+Chubby=1 gets −0.005 although the joint is ahead at every w from 2 to 12.
+- Exploratory, found after seeing the results (`equal_w_gap.csv`: mean joint − product hit rate over
+  w = 2, 4, 8, 12). In the balanced design the sign follows the sign of the label log-lift in all 6 dependent
+  groups and at all 4 w (24/24): +0.055 to +0.085 for log-lift +1.0 to +1.8, −0.029 to −0.111 for log-lift
+  −0.7 to −1.1. Independent groups: −0.031 to +0.017. The natural design points the same way but weaker
+  (+0.010 to +0.031 and −0.042 to +0.002); two of its dependent groups stay at hit rate ≤ 0.11. With 3 positive
+  and 3 negative groups, a perfect sign match has chance 1/20. A new, pre-specified test is needed.
+- Guidance fields (`velocity_summary.csv`, joint, w = 1): for t < 0.5, ‖J − P‖ / ‖J‖ is 0.59 for dependent vs
+  0.35 for independent groups (balanced; natural 0.85 vs 0.56). The excess comes from the three negative-lift
+  groups (0.56–0.87), whose single terms point partly against each other (mean single-term cosine −0.57 to −0.09).
+  The positive-lift groups (0.31–0.54) sit in the independent range. For t ≥ 0.5 the ratio is near 1 for every
+  kind (means 0.92–1.22, groups 0.42–2.12). Network error per condition could explain that floor; a second
+  training seed would measure it.
+- Caveats: one trained model per design; dependent groups are rarer (median ~4.9k vs ~23.5k train images) and
+  the judge detects them less often on real images (mean hit_real 0.46 vs 0.68); hit rates at w ≥ 8 exceed
+  hit_real, so "hit" measures what the judge detects, not the true conditional.
+
 **Rerun of Ethan's composition experiment.** The first rerun (`figures/celeba/ethan_repro/`) used equal batch
 fractions and fixed observed labels. That was a mistake: Ethan's arguments are recorded in his `results.json`
 (`group_frac 0.15,0.3,0.3,0.25`, `--resample_obs`). With fixed observed labels only 73 of 587 Blond+Male training
 images ever showed both labels. The rerun with his arguments and training seeds 0–2 is in
-`figures/celeba/ethan_cfg/` (running). Besides his measures (KID against all clean A&B images, training images
+`figures/celeba/ethan_cfg/`. Besides his measures (KID against all clean A&B images, training images
 included; judged by the classifier that filtered them), it records KID against val+test A&B images and the
 `celeba_aug` judge. His runs also record `keep_joint: 1.0`, an option neither branch's code has.
+
+Results over the three seeds (`figures/celeba/ethan_cfg/seeds.csv`; joint − product hit rate, mean of seeds, at
+w = 1 / 2 / 4, Ethan's judge). Every sign holds on all three seeds except Glasses+Female pj 0.1 at w = 4:
+- Blond+Male pj 0.1: +0.046 / +0.118 / +0.124; pj 0.3: +0.106 / +0.161 / +0.155.
+- Glasses+Female pj 0.1: −0.096 / −0.054 / +0.004 (the wrong-config rerun had +0.007 at w = 1); pj 0.3:
+  +0.049 / +0.028 / +0.015.
+- KID: differences are small, and for Blond+Male their sign depends on the reference (joint lower on 3/3 seeds
+  at w = 2 by Ethan's KID, on 0/3 at w = 1–2 by held-out KID). The exception is Glasses+Female pj 0.3 at w ≥ 2:
+  joint KID higher by 0.015–0.023 per seed (Ethan's KID) and 0.020–0.026 (held-out).
+- Ethan's judge scores real A&B images at 1.0 (it chose them), so his hit rate is partly circular. The second
+  judge calls 0.26 of held-out real blond men "Blond & Male"; joint samples reach 0.53–0.89.

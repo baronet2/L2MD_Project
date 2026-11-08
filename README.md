@@ -122,10 +122,13 @@ Reading: at high noise (t = 0.2) the joint output wins on almost every subset, a
 so most of this dependence is the kind noise creates: labels independent given the clean face are still dependent
 given x_t. The measures that are not saturated are 15–25% higher with real labels (median Δ above), so not all of
 it. On clean images the joint wins on 13–27% of subsets with real labels against 0.4–2% for the control. This
-does not yet show dependence given the clean face, for two reasons. The control labels were sampled from the
-non-augmented t = 1 classifier, which fits train better than val, so the control's train labels keep some of the
-real labels' structure while its test labels do not. And a joint head can win where the single heads' errors are
-correlated, which is dependence given the network's features rather than given x. "Product better" at t = 1
+does not yet show dependence given the clean face. A joint head can win where the single heads' errors are
+correlated, which is dependence given the network's features rather than given x. One concern was checked and
+does not hold up (`figures/celeba/independence/control_check.json`, 19,867 images per split). The control's
+labels came from the non-augmented t = 1 classifier, which could have fit train better than test. But its
+accuracy against CelebA labels is 0.922 on train vs 0.905 and 0.902 on val and test, and its mean entropy is
+0.176 vs 0.178 and 0.179. The sampled labels keep 97% of the real labels' mean |correlation| on train and 96–97%
+on val and test. So the control's train and test labels match closely. "Product better" at t = 1
 mostly measures the joint head's extra estimation error (2^k − 1 outputs per subset), not independence. All
 comparisons are one classifier seed per run; the bootstrap CIs cover test-image sampling only. The average gains
 are small (median Δ ≤ 0.02); `aug/fig18` relates the per-group gap to the count lift and `aug/fig15`–`fig17`

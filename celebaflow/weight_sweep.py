@@ -18,6 +18,8 @@ from pathlib import Path
 TOTALS = (0.5, 1.0, 2.0, 4.0, 8.0)
 SHARES = (0.0, 0.25, 0.5, 0.75, 1.0)
 INK, MUTED, GRID = "#0b0b0b", "#52514e", "#e4e3df"
+GREEN = "#1baf7a"  # the "A & B" category color used across flowtoy / celebaflow figures
+DARK_GREEN = "#0a5c3f"  # best end of the grey -> green colormap
 
 
 def run(args):
@@ -74,31 +76,47 @@ def plot(args):
     rows = [r for p in parts for r in p["rows"]]
     json.dump({"names": names, "rows": rows}, open(d / "results.json", "w"), indent=2)
 
+    from matplotlib.colors import LinearSegmentedColormap, LogNorm, Normalize
+
     totals = sorted({r["total"] for r in rows})
     xi = {t: i for i, t in enumerate(totals)}
-    panels = [("A & B", lambda r: r["categories"]["A & B"], f"Fraction {names[0]} & {names[1]}", "viridis", 1, False),
-              ("KID", lambda r: r["kid_vs_real_AB"], r"KID ($\times 10^{-3}$)", "viridis_r", 1e3, True)]
+    a, b = names[0][0], names[1][0]
+    grey_green = LinearSegmentedColormap.from_list("grey_green", [GRID, GREEN, DARK_GREEN])  # worst -> best
+    kids = [r["kid_vs_real_AB"] * 1e3 for r in rows]
+    # (title, value, colormap, norm, colorbar label); green = best in both panels (high fraction, low KID)
+    panels = [(rf"Classifier $p_\theta$({names[0]} $\wedge$ {names[1]})", lambda r: r["categories"]["A & B"],
+               grey_green, Normalize(0, 1), None),
+              (f"KID vs ({names[0]}, {names[1]}) Examples", lambda r: r["kid_vs_real_AB"] * 1e3,
+               grey_green.reversed(), LogNorm(min(kids), max(kids)), r"$\times 10^{-3}$")]
 
     figsize = (17, 6.5)
     s = figsize[0] / 10 * 0.75
-    plt.rcParams.update({"font.size": 20 * s, "axes.labelsize": 26 * s, "xtick.labelsize": 22 * s,
-                         "ytick.labelsize": 22 * s, "axes.labelcolor": INK})
+    plt.rcParams.update({"font.size": 20 * s, "axes.labelsize": 26 * s, "axes.titlesize": 24 * s,
+                         "xtick.labelsize": 22 * s, "ytick.labelsize": 22 * s, "axes.labelcolor": INK})
     fig, axes = plt.subplots(1, len(panels), figsize=figsize)
-    for ax, (_, get, label, cmap, scale, log) in zip(axes, panels):
+    for ax, (title, get, cmap, norm, cb_label) in zip(axes, panels):
         sc = ax.scatter([xi[r["total"]] for r in rows], [r["share_A"] for r in rows],
-                        c=[get(r) * scale for r in rows], cmap=cmap, norm="log" if log else None, s=1400, edgecolors=MUTED, linewidths=0.8)
+                        c=[get(r) for r in rows], cmap=cmap, norm=norm, s=800, edgecolors=MUTED, linewidths=0.8,
+                        zorder=3)
         cb = fig.colorbar(sc, ax=ax, pad=0.03)
-        cb.set_label(label)
+        if cb_label:
+            ticks = [t for t in (1, 2, 5, 10, 20, 50, 100, 200) if norm.vmin <= t <= norm.vmax]
+            cb.set_ticks(ticks, labels=[f"{t:g}" for t in ticks])
+            cb.ax.minorticks_off()
+            cb.set_label(cb_label, fontsize=20 * s)
         cb.outline.set_visible(False)
+        ax.set_title(title, pad=12)
         ax.set_xticks(range(len(totals)), [f"{t:g}" for t in totals])
         ax.set_yticks(SHARES, [f"{v:g}" for v in SHARES])
         ax.set_xlim(-0.6, len(totals) - 0.4)
         ax.set_ylim(-0.15, 1.15)
-        ax.set_xlabel(f"Total Weight $w_{{{names[0][0]}}} + w_{{{names[1][0]}}}$")
-        ax.set_ylabel(f"Share on {names[0]}")
+        ax.set_xlabel(f"$w_{a} + w_{b}$")
+        ax.set_ylabel(f"$w_{a} / (w_{a} + w_{b})$")
+        ax.grid(color=GRID, lw=0.8, zorder=0)
+        ax.set_axisbelow(True)
         for sp in ax.spines.values():
-            sp.set_visible(False)
-        ax.tick_params(colors=INK, length=0)
+            sp.set_color(MUTED)
+        ax.tick_params(colors=INK)
     fig.tight_layout(w_pad=3)
     for ext in ("png", "pdf"):
         fig.savefig(d / f"fig_weight_sweep.{ext}", dpi=200, bbox_inches="tight")

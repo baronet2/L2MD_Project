@@ -1,177 +1,147 @@
-# Mixing joint and product guidance: a bias–variance test
+# Mixing joint and product guidance: a bias–variance proof of concept on Blond + Male
 
-Date: 2026-12-02 (revised the same day). Branch: `celeba-simon`. Builds on step 3 (README, "Step 3 on all 12 groups") and on the rerun of Ethan's composition experiment.
+Date: 2026-12-02 (third revision). Branch: `celeba-simon`. Scope: one label pair, so the design can be iterated quickly. Other attribute groups come later.
 
 ## 1. Intent
 
-The end goal is better guided generation: higher sample quality at the guidance weights used in practice (w > 1). We want a theoretical reason for choosing a guidance rule, not just a grid search.
+The end goal is better guided generation: higher sample quality at the guidance weights used in practice (w > 1). We want a theoretical reason for choosing a guidance rule.
 
-**Setup.** A conditional flow model M(x, t | y) is trained with classifier-free dropout, so M(x, t | ∅) is its unconditional output. For a group of attribute values S = {a₁ = v₁, …, a_k = v_k}:
-- **Joint term:** J(x, t) = M(x, t | S) − M(x, t | ∅).
-- **Product term** (also called naive composition): P(x, t) = Σᵢ [M(x, t | aᵢ = vᵢ) − M(x, t | ∅)].
+**Guidance used.** Classifier-free guidance (CFG) only. No classifier enters sampling. One conditional flow model M(x, t | y) gives every term, with y = (y_A, y_B) ∈ {0, 1}², where 1 means "label shown". For A = Blond_Hair and B = Male:
+- **Joint term:** J(x, t) = M(x, t | (1, 1)) − M(x, t | (0, 0)).
+- **Product term** (naive composition): P(x, t) = [M(x, t | (1, 0)) − M(x, t | (0, 0))] + [M(x, t | (0, 1)) − M(x, t | (0, 0))].
 - **Difference:** D = J − P.
+- **Mixed guidance:** v = M(x, t | (0, 0)) + w·[λJ + (1 − λ)P]. λ = 0 is the product, λ = 1 the joint, λ > 1 goes past the joint.
 
-With x_t = (1 − t)·x0 + t·x1 (t = 0 is noise, t = 1 is data), the exact fields satisfy v(x | c) − v(x) = ((1 − t)/t)·∇log p_t(c | x). So both J and P estimate the same target:
+A classifier appears in only two places, and neither guides sampling:
+1. **Interpretation.** With x_t = (1 − t)·x0 + t·x1 (t = 1 is data), the exact CFG difference equals ((1 − t)/t)·∇log p_t(c | x). So J and P are implicit estimates of ((1 − t)/t)·∇log p_t(A, B | x).
+2. **Evaluation.** A separately trained judge classifier scores the samples (section 7).
 
-    g(x, t) = ((1 − t)/t) · ∇_x log p_t(S | x).
+**The user's theory.** J and P estimate the same target g = ((1 − t)/t)·∇log p_t(A, B | x).
+- J is learned only from the images shown with both labels. Few datapoints mean high variance, but J is unbiased (assumed).
+- P is learned from many more single-label images, so its variance is low. It is biased when A and B are dependent given x_t.
+- The mix trades bias against variance. The λ with the lowest error is λ* = Σ(σ_P² + b² − c) / Σ(σ_J² + σ_P² + b² − 2c) (section 5).
+- Reading guidance at weight w as sampling from p(x)·p(A, B | x)^w, w scales the error by w² but leaves λ* unchanged.
 
-J estimates it directly. P estimates it under the assumption that the attributes are independent given x_t.
+**Predictions this proof of concept can test:**
+1. The best λ rises with the number of joint training images m and falls with the number of single-label images n.
+2. The best λ is the same at every w.
+3. λ̂* computed from measured moments matches the λ that gives the best samples.
 
-**The user's theory: an estimator trade-off.**
-- J is learned only from training images in the cell S. Fewer datapoints give J higher variance, but it has no independence assumption.
-- Each term of P is learned from all images with that one attribute value. That is far more data, so P has lower variance, but it is biased when the attributes are dependent given x_t.
-- The mixed guidance v = M(∅) + w·[λJ + (1 − λ)P] trades the two off. Equivalently it is M(∅) + w·[P + λD]. Here λ = 0 gives the product, λ = 1 gives the joint, and λ > 1 goes past the joint.
-
-Section 5 gives the λ with the lowest error. Reading guidance at weight w as sampling from p(x)·p(S | x)^w, w scales the whole error by w² but leaves the best λ unchanged. This gives four predictions:
-
-1. The best λ rises as the joint gets more data.
-2. The best λ rises as the dependence grows.
-3. The best λ is the same at every w.
-4. A λ̂* computed from measured variances and bias matches the λ that gives the best samples.
+The prediction that the best λ rises with the strength of dependence needs several attribute pairs, so it is deferred.
 
 ## 2. Goals, non-goals, anti-goals
 
 **Goals.**
-- **B (12 groups, observational):** estimate the moments in section 5 for each group, compute λ̂*, and test predictions 3 and 4.
-- **C (two label pairs, manipulation):** change how much joint training data the flow model gets, and test prediction 1.
-- **Practical:** report whether a mix beats both pure joint and pure product at matched sample quality.
+- Train flow models in which the number of training images behind each condition is set exactly.
+- Measure the moments in section 5 and test predictions 1–3.
+- Report whether a mix beats both pure guidance rules at matched quality.
 
-**Non-goals.** New attribute groups; MS COCO; the natural design; design (c); changes to the architecture or other training settings.
+**Non-goals.** Other attribute pairs and groups; MS COCO; retraining the stage-1 model or the judge; architecture changes.
 
-**Anti-goals.** Any of these would make the result useless:
-- choosing λ on the samples that score it;
-- variance estimates that leave out data variance;
-- comparing methods at equal w only;
-- real reference images that any model saw during training or model selection;
-- computing on the login node (everything goes through `sbatch` or `srun`).
+**Anti-goals.**
+- Choosing anything on test data.
+- Choosing λ on the samples that score it.
+- Comparing methods at equal w only.
+- Moment estimates that leave out data variance.
+- More than 50 GPU-hours, or a parallel wall time over 24 h.
+- Any computation on the login node (everything goes through `sbatch` or `srun`).
 
-## 3. Data, splits and labels
+## 3. Data and splits
 
-**Dataset.** CelebA at 64 × 64 (`data/celeba/celeba64.npz`), with the official split: train 162,770, val 19,867, test 19,962 images. Labels are the 40 CelebA binary attributes.
+**Dataset.** CelebA at 64 × 64 (`data/celeba/celeba64.npz`), official split, CelebA labels as given. **No `--clean`.**
+
+`--clean` was Ethan's filter. It drops every image where the CelebA label and the `celeba` classifier disagree on Blond or Male, and it removes 58% of the train blond-male images (1,387 down to 587). It makes the training labels agree with the judge, which makes the judge circular. It also removes atypical images and shrinks the scarcest pool.
+
+**Counts per split** (from `list_attr_celeba.txt` and `list_eval_partition.txt`):
+
+| Cell | Train | Val | Test |
+|---|---|---|---|
+| AB: blond, male | 1,387 | 182 | 180 |
+| A¬B: blond, not male | 22,880 | 2,874 | 2,480 |
+| ¬AB: not blond, male | 66,874 | 8,276 | 7,535 |
+| ¬A¬B | 71,629 | 8,535 | 9,767 |
+
+Natural rates in train: P(Male | Blond) = 0.0572, P(Blond | Male) = 0.0203, P(Blond, Male) = 0.0085.
+
+**How each split is used.**
 
 | Split | Used for |
 |---|---|
-| train | training every flow model, and training the judge classifier |
-| val | only to select the judge's checkpoint (val[:5000]); never used as a reference here |
-| test | every real-image reference: KID references, the judge's hit rate on real images, and the noised images where fields are measured |
+| train | drawing every flow model's training set (section 4); the judge was trained on it |
+| val | choosing everything: checkpoint selection for each flow model (validation loss), the evaluation points for the moments and λ̂*, the KID reference and real hit rate on the tuning noise, and therefore the choice of best λ |
+| test | final scoring only: the KID reference, the real hit rate and all reported numbers on the test noise |
 
-### B: the 12 attribute groups
-
-From `figures/celeba/step3/groups.csv`, chosen before step 3 ran:
-- A group is one cell: specific values of k attributes.
-- Log-lift = log P(S) − Σᵢ log P(aᵢ = vᵢ), from train-split label counts. Positive means the values co-occur more often than chance, negative means less often.
-- The selection rule is in `celebaflow/step3_groups.py`. Every candidate has at least 1,000 train images and at least 300 val+test images, and covers at most 25% of train images.
-- **Dependent:** |log-lift| ≥ log 2, and the step-2 joint-classifier gap at t = 1 is more than twice the control's.
-- **Independent:** |log-lift| < 0.1, and the step-2 gap is no larger than the control's.
-- Within each k and kind, groups were drawn at random with a fixed seed.
-
-| # | Group (attribute = value) | k | Kind | Log-lift | Train images in cell | Val+test images in cell |
-|---|---|---|---|---|---|---|
-| 1 | Gray_Hair=1, Receding_Hairline=1 | 2 | dependent | +1.64 | 2,848 | 631 |
-| 2 | Bags_Under_Eyes=1, Male=0 | 2 | dependent | −0.71 | 9,546 | 2,496 |
-| 3 | Pointy_Nose=1, Smiling=1 | 2 | independent | +0.06 | 22,847 | 6,188 |
-| 4 | Blond_Hair=1, Mustache=0 | 2 | independent | +0.04 | 24,254 | 5,714 |
-| 5 | Black_Hair=0, Mouth_Slightly_Open=1, Smiling=0 | 3 | dependent | −0.72 | 15,167 | 3,526 |
-| 6 | Arched_Eyebrows=0, Bags_Under_Eyes=1, Chubby=1 | 3 | dependent | +1.00 | 3,838 | 970 |
-| 7 | Mouth_Slightly_Open=1, Wearing_Hat=1, Wearing_Necktie=0 | 3 | independent | +0.07 | 3,845 | 835 |
-| 8 | Black_Hair=1, Mustache=0, Sideburns=0 | 3 | independent | −0.01 | 34,735 | 8,370 |
-| 9 | Black_Hair=0, Bushy_Eyebrows=1, Male=0, Smiling=0 | 4 | dependent | −1.06 | 1,862 | 388 |
-| 10 | Attractive=0, Big_Lips=0, Wearing_Necktie=1, Young=0 | 4 | dependent | +1.83 | 6,049 | 1,530 |
-| 11 | Bags_Under_Eyes=0, Big_Lips=0, Mouth_Slightly_Open=1, Straight_Hair=0 | 4 | independent | −0.05 | 35,549 | 8,992 |
-| 12 | Big_Lips=0, No_Beard=0, Oval_Face=0, Straight_Hair=1 | 4 | independent | +0.05 | 3,227 | 858 |
-
-The test-only count is about half the val+test count. The first job writes the exact test counts into this table. The smallest group, #9, will have about 190 test images.
-
-### C: the two label pairs (`celebaflow/data.PAIRS`)
-
-| Pair | Label A | Label B | Train images after `--clean` | Train images with A | with B | with both (AB) |
-|---|---|---|---|---|---|---|
-| Blond+Male | Blond_Hair = 1 | Male = 1 | 154,476 | 20,659 | 66,363 | 587 |
-| Glasses+Female | Eyeglasses = 1 | Male = 0 | 159,827 | 9,870 | 92,893 | 1,978 |
-
-- `--clean` drops training images where the CelebA label and the `celeba` classifier disagree on either label of the pair. The pair model's label vector is y = (y_A, y_B), where 1 means "label shown, present" and 0 means "not shown". A pair model can only be conditioned on presence: y = (1, 0) is "A, B unspecified".
-- Test AB images are the C reference. About 180 for Blond+Male and about 280 for Glasses+Female; exact counts come from the first job.
+**Judge.** The existing `celeba_aug` classifier (trained on train; its checkpoint was picked by validation loss on val[:5000]). The code caps the validation set at 5,000; the reason isn't recorded. That selection uses val, so val-side real hit rates are slightly optimistic. Test-side numbers are unaffected.
 
 ## 4. Models
 
-All flow models fine-tune the stage-1 unconditional checkpoint `results/celeba/flow/uncond/ckpt.pt` (U-Net, `ch` 128, EMA). Each is trained on the CelebA train split only.
+### Stage 1, reused
 
-### B: balanced-design models on the 12 groups
+`results/celeba/flow/uncond/ckpt.pt`. An unconditional flow-matching U-Net trained on this branch:
+- same architecture code as Ethan's `celebaflow/model.py` (identical except for a loader function);
+- his recipe: 200k steps, batch 256, lr 2e-4 with 2k warmup, EMA 0.9999, `ch` 128, dropout 0.1;
+- train split only;
+- FID 6.48 on 5,000 samples at 200k steps.
 
-**Training labels.** For each training image, a label vector of 2 × 40 entries is built with `reveal_balanced`:
-- with probability ½, the true values of one of the 12 subsets (chosen uniformly) are shown;
-- otherwise the true value of one attribute from the union of the 12 subsets is shown;
-- every other attribute is "unknown";
-- the whole vector is then dropped with probability 0.1 (classifier-free dropout).
+It is a separate training run, not Ethan's checkpoint.
 
-The joint condition for group S is therefore trained only on train images in cell S, with an expected share of ½ · 1/12 · P(S) of examples. Each single condition aᵢ = vᵢ is trained on all images with that value.
+### Stage 2: pair models with exact counts
 
-| Model | Training images | Status |
-|---|---|---|
-| `bal_s0` | the full train split, seed 0 | exists: `results/celeba/step3_full/balanced/ckpt.pt` |
-| `bal_boot1` … `bal_boot4` | a bootstrap resample of the train split (162,770 indices drawn with replacement), with resample seed = training seed = 1, 2, 3 or 4 | new |
+Each training set is built from the train split with these absolute numbers of images, and every image keeps one fixed label for all of training:
 
-All use `--steps 30000 --batch 256` with the other step-3 defaults. The resample is drawn once before training and is not stratified, so cell sizes vary between replicates. That variation is part of the data variance being measured.
+| Role | Label shown y | Images | Composition |
+|---|---|---|---|
+| joint | (1, 1) | m | AB images |
+| A only | (1, 0) | n | round(0.0572·n) AB + the rest A¬B (natural composition of blond images) |
+| B only | (0, 1) | n | round(0.0203·n) AB + the rest ¬AB (natural composition of male images) |
+| unconditional | (0, 0) | 16,000 | drawn from all four cells at their natural train proportions |
 
-### C: pair models with a manipulated amount of joint data
+- Within one training set, every image appears in exactly one role, so the AB images in different roles are distinct. The joint images are exactly m distinct images.
+- Batches are drawn uniformly from the training set. There is no group reweighting and no random label dropout: the unconditional role is the CFG "drop" data, with a fixed count. So the number of training examples behind each condition is set exactly by m, n and 16,000.
+- The A-only and B-only roles keep the natural share of AB images, so single-term data follow the true marginals p(x | A) and p(x | B).
 
-**What pj is.** In Ethan's pair training (`data.observed_labels`), each training image that has both labels A and B shows y = (1, 1) with probability pj. Otherwise it shows only one of the two labels, chosen at random: y = (1, 0) or (0, 1). Images with only A, only B, or neither show their true single label or nothing. CFG dropout then zeroes each shown label with probability 0.3, and the whole vector with probability 0.1.
+**Grid.** m ∈ {25, 100, 400} × n ∈ {2,000, 8,000} gives 6 conditions.
+- Largest AB use, at m = 400 and n = 8,000: 400 + 458 + 162 + about 136 = 1,156 of 1,387. ✓
 
-So **pj sets how much of the flow model's training data reaches the joint condition y = (1, 1).** It applies only to the flow model's training labels. The judge classifier and the data are unchanged.
+**Replicates.** R = 4 per condition (s = 1–4), so 24 models.
+- Replicate s draws its whole training set afresh from the train pools, with seed s, which also seeds training.
+- The non-AB pools are far larger than any role, so replicates are close to independent samples of the population.
+- AB images are drawn without replacement within a replicate. Across replicates they overlap more as m grows: at m = 400, about 29% expected.
 
-**Batches.** Batches are drawn with group fractions 0.15 / 0.3 / 0.3 / 0.25 for AB / A-only / B-only / neither images (Ethan's recorded `--group_frac`). The expected share of examples trained on y = (1, 1) is 0.15 · pj · 0.7² · 0.9 = 0.066·pj.
+**Training.**
+- Fine-tune from stage 1: 10,000 steps, batch 256, lr 1e-4 with 1k warmup, EMA 0.999.
+- Every 1,000 steps, compute validation loss with the EMA weights. The validation set uses the same four roles, built from val images with the same composition rules and with all 182 val AB images in the joint role. The loss uses fixed (x0, t) draws per image.
+- The checkpoint with the lowest mean of the four roles' losses is kept.
 
-**Fixed reveal (chosen by the user).**
-- The reveal is drawn once per training image before training, not redrawn each time the image is used. That is the code path without `--resample_obs`.
-- A fixed fraction pj of the AB images are the only images ever shown with y = (1, 1). Every other AB image always shows the same single label.
-- So pj sets the number of distinct images the joint condition learns from: for Blond+Male about 18, 59, 176 and 352 of 587 at pj = 0.03, 0.1, 0.3 and 0.6; for Glasses+Female about 59, 198, 593 and 1,187 of 1,978.
-- Exposures of the joint condition scale with pj too, because the batch share of AB images is fixed.
-- This differs from Ethan's resampled reveal (`--resample_obs`). There, every AB image is eventually shown with both labels, so pj changes only the number of exposures, not the number of distinct images.
+## 5. Moments: what they are and how they are measured
 
-**Runs.** 2 pairs × pj ∈ {0.03, 0.1, 0.3, 0.6} × bootstrap replicate s ∈ {0, 1, 2}, 24 runs in all:
-- settings: `--clean --steps 20000 --lr 1e-4 --ema 0.999 --group_frac 0.15,0.3,0.3,0.25 --p_joint pj`, without `--resample_obs`;
-- each on a bootstrap resample of the cleaned train images, with resample seed = training seed = s. The seed also sets which AB images get the joint reveal.
+**Of what.** The learned guidance vectors J(x, t) and P(x, t) ∈ ℝ^(3·64·64), at a fixed input. The randomness is over training sets: replicate draws of the data plus the training seed. One model is one draw. These are moments of the guidance fields, not of any prediction accuracy.
 
-The earlier runs in `results/celeba/ethan_cfg/` used the resampled reveal, so they are not replicates here and are not reused.
-
-**Known side effect.** As pj rises, AB images show a single label less often. A-only and B-only images supply most of the single-label data and are unaffected.
-
-### Judge
-
-The `celeba_aug` classifier, trained on the train split with augmentation: one sigmoid output per attribute, applied to clean images (t = 1). It is used for B and C. Ethan's `celeba` judge is recorded for C as a secondary measure only. It scores real AB images at 1.0 because it is the classifier that selected them.
-
-## 5. Variance, covariance and bias: what is measured and how
-
-**Of what.** The moments describe the learned guidance-field vectors J and P at a fixed input (x, t). Each is a vector in ℝ^(3·64·64). The randomness comes from training: the training set is a bootstrap resample and the training seed varies. One trained model is one draw.
-
-These are not moments of a classifier's prediction accuracy. They describe how much the network's guidance direction would change if it had been trained on a different sample of the data.
-
-**Definitions** at a fixed (x, t), with E taken over retraining:
+**Definitions** at fixed (x, t), with E over training sets:
 
 | Quantity | Definition |
 |---|---|
-| σ_J²(x, t) | E‖J − E[J]‖², the total variance of the joint field (trace of its covariance) |
-| σ_P²(x, t) | E‖P − E[P]‖² |
-| c(x, t) | E⟨J − E[J], P − E[P]⟩ |
-| b(x, t) | E[P] − E[J], a vector; b² = ‖b‖² |
+| σ_J² | E‖J − E J‖² |
+| σ_P² | E‖P − E P‖² |
+| c | E⟨J − E J, P − E P⟩ |
+| b | E P − E J (a vector); b² = ‖b‖² |
 
-**Error of the mix.** We assume J is unbiased for g, that is E[J] = g. Network approximation error is ignored: it applies to both J and P and the plug-in can't separate it. Then
+**Error of the mix.** Assume E J = g (J unbiased). Then
 
-    MSE(λ; x, t) = E‖λJ + (1 − λ)P − g‖² = λ²σ_J² + (1 − λ)²(σ_P² + b²) + 2λ(1 − λ)c.
+    MSE(λ) = E‖λJ + (1 − λ)P − g‖² = λ²σ_J² + (1 − λ)²(σ_P² + b²) + 2λ(1 − λ)c.
 
-Averaging over the evaluation points (x, t) below gives MSE(λ). Its minimizer is
+Averaged over the evaluation points, it is minimized at
 
-    λ* = Σ(σ_P² + b² − c) / Σ(σ_J² + σ_P² + b² − 2c),
+    λ* = Σ(σ_P² + b² − c) / Σ(σ_J² + σ_P² + b² − 2c).
 
-where the sums run over the evaluation points. This is the constant λ with the lowest mean squared error of the guidance field along the path. The same formula at a single t gives λ*(t).
+At a single t, the same formula gives λ*(t).
 
-**Evaluation points (x, t).**
-- t takes 20 values: 0.025, 0.075, …, 0.975.
-- x = (1 − t)·x0 + t·x1, with x1 the group's test images (all of them, at most 256, a fixed random subset if there are more) and x0 a fixed standard normal draw per image (noise seed 4).
+**Evaluation points.**
+- t ∈ {0.025, 0.075, …, 0.975} (20 values).
+- x = (1 − t)·x0 + t·x1, with x1 the 182 val AB images and x0 a fixed normal draw per image (noise seed 4).
 - The same points are used for every model.
-- Noised real images are where the conditional score matters, and using them keeps the moments independent of which guidance method is sampling.
 
-**Estimators** from R replicate models (R = 4 for B: `bal_boot1` … `bal_boot4`; R = 3 for C, per pair and pj). At each (x, t), with J̄ and P̄ the means over replicates and D_r = J_r − P_r:
+**Estimators**, per condition from its R = 4 replicates, at each (x, t). J̄ and P̄ are replicate means and D_r = J_r − P_r:
 
 | Estimate | Formula |
 |---|---|
@@ -180,111 +150,101 @@ where the sums run over the evaluation points. This is the constant λ with the 
 | ĉ | 1/(R − 1) · Σ_r ⟨J_r − J̄, P_r − P̄⟩ |
 | b̂² | 1/(R(R − 1)) · Σ_{r ≠ s} ⟨D_r, D_s⟩ |
 
-- b̂² uses only products of different replicates. Their noise is independent, so the estimate is unbiased for ‖b‖². It equals ‖D̄‖² − (σ̂_J² + σ̂_P² − 2ĉ)/R.
-- It is still noisy: J's high variance passes into D. It can come out negative when b is small.
-- b̂² is reported unclipped and clipped at 0 inside λ̂*.
-- A replicate's error comes from one trained network, so it is correlated across all evaluation points. Averaging over (x, t) does not reduce it much; the effective sample size is about R.
+- b̂² uses only products of different replicates, so it is unbiased. But J's high variance passes into it, and it can come out negative. It is reported raw and clipped at 0 inside λ̂*.
+- A replicate's error is shared across all (x, t), so the effective sample size is about R, not the number of points.
 
 **Plug-ins.**
-- λ̂* (constant) puts these estimates into λ*.
-- λ̂*(t) is the same formula restricted to one t, interpolated linearly between grid points for the theory schedule.
-- B gives one λ̂* per group. C gives one per (pair, pj).
-- **Uncertainty: jackknife over replicates.** Leave out one model at a time, recompute λ̂*, and take the jackknife standard error from the R values. This measures the replicate noise that dominates.
-- A bootstrap over the x images is reported as a secondary, smaller part of the uncertainty.
+- λ̂* (constant) and λ̂*(t) come from the estimates. The theory schedule interpolates λ̂*(t) linearly.
+- For scoring model r, its λ̂* is computed from the other 3 replicates of its condition (leave-one-out). The prediction therefore never uses the model it is tested on.
+- Uncertainty is a jackknife over replicates.
 
-`bal_s0` is not a replicate (full data, not a resample), so it doesn't enter the moments.
+## 6. Guidance methods (base M(∅), Euler, 100 steps)
 
-## 6. Guidance methods (all with base M(∅) of the same model, Euler with 100 steps)
+| Method | v(x, t) |
+|---|---|
+| product | M(∅) + w·P |
+| joint | M(∅) + w·J |
+| mix λ, for λ ∈ {0.25, 0.5, 0.75, 1.25, 1.5} | M(∅) + w·[λJ + (1 − λ)P] |
+| theory constant | mix at the model's leave-one-out λ̂* |
+| theory schedule | M(∅) + w·[λ̂*(t)J + (1 − λ̂*(t))P] |
+| switch | joint for t < 0.5, product after |
 
-| Method | Velocity v(x, t) | Role |
-|---|---|---|
-| product | M(∅) + w·P | baseline, λ = 0 ("naive") |
-| joint | M(∅) + w·J | baseline, λ = 1 |
-| mix λ | M(∅) + w·[λJ + (1 − λ)P], λ ∈ {0.25, 0.5, 0.75, 1.25, 1.5} | constant mixes |
-| theory constant | mix at λ̂* | tests prediction 4 |
-| theory schedule | M(∅) + w·[λ̂*(t)J + (1 − λ̂*(t))P] | the predicted time profile |
-| switch | joint for t < 0.5, product after | existing time-varying baseline |
-
-That is 10 methods. A mix costs k + 2 network evaluations per step and the product costs k + 1.
+10 methods.
 
 ## 7. Evaluation
 
-**Guidance weights.** w ∈ {1, 2, 4, 8}, for B and C. Every metric is computed at every w.
+**Weights.** w ∈ {1, 2, 4, 8}. Every metric is computed at every w.
 
-**Samples.**
-- n = 1,000 per cell for B; n = 4,000 per cell for C, matching `composition.py`.
-- A cell is (model, group or pair, method, w, noise seed). All cells with the same noise seed start from the same x0.
-- **Noise seed 2** is the tuning set: the best λ is chosen there.
-- **Noise seed 3** is the test set: every reported number is scored there.
-- Seeds 0 and 1 were used before.
+**Samples.** n = 2,000 per cell. A cell is (model, method, w, noise set). All cells in a noise set start from the same x0.
+
+| Noise set | Role | Reference images |
+|---|---|---|
+| tuning (seed 2) | choose λ | 182 val AB images |
+| test (seed 3) | report | 180 test AB images |
 
 **Metrics per cell.**
-- **Hit rate:** the share of generated samples on which the judge gets every attribute of the group right. That means p > 0.5 for each attribute required to be 1 and p < 0.5 for each required to be 0. For C, A and B must both be present.
-- **Real hit rate (hit_real):** the same quantity on the group's test images. It is a ceiling for a faithful sampler.
-- **KID (conditional):** kernel inception distance between the generated samples and that group's test images only. B uses the cell's test images; C uses test AB images. Inception-v3 pool features, the polynomial kernel, the code in `celebaflow/fid.py`. Lower means closer to real images that carry the same labels.
-- **Fidelity gap:** |hit − hit_real|. It is reported at every w and used to choose λ at w = 1. There the mix is a plain estimate of p(x | S), so the target is to match real images, not to beat them.
+- **Hit rate:** the share of samples for which the judge gives p > 0.5 for both Blond_Hair and Male.
+- **Real hit rate:** the same on the reference AB images. It is the ceiling for a faithful sampler.
+- **KID (conditional):** between the samples and the reference AB images only, using Inception-v3 pool features and the polynomial kernel (`celebaflow/fid.py`).
+- **Fidelity gap:** |hit − hit_real|.
 
-**Best λ at matched quality** (used for w > 1).
-- For each group and noise seed, the targets are the product's KID at w = 2, 4 and 8: low, medium and high guidance strength.
-- For each λ, hit rate is interpolated linearly against log KID, walking the curve in w order from w = 1. Where a curve crosses a target more than once, the first crossing counts.
+**Best λ at matched quality.** Computed on the tuning set, per model.
+- Targets are the product's KID at w = 2, 4 and 8: low, medium and high strength.
+- Hit rate is interpolated linearly against log KID, walking each λ's curve in w order from w = 1. The first crossing counts.
 - A λ whose curve never reaches a target is left out there, with no extrapolation, and the count is reported.
-- If the product's KID is not increasing over w = 2, 4, 8, its three values are sorted to form the targets.
-- The best λ at a target is the one with the highest interpolated hit rate. At w = 1 it is the smallest fidelity gap, with KID as the tiebreak.
-
-**Which models are scored.**
-- B: hit rate and KID are averaged over `bal_boot1` … `bal_boot4` per cell, because λ̂* describes them. `bal_s0` is scored as a secondary check.
-- C: each model separately, and averaged over its 3 replicates per (pair, pj).
+- If the product's KID is not increasing, its three values are sorted to form the targets.
+- At w = 1, the best λ is the smallest fidelity gap, with KID as the tiebreak.
 
 ## 8. Pre-specified tests
 
-These are fixed before any new sampling. λ is chosen on seed 2 and scored on seed 3.
+These are fixed before training. λ is chosen on the tuning set. Every reported number comes from the test set.
 
-1. **Prediction 4 (B).** Spearman correlation across the 12 groups between λ̂* and the best λ at the medium target. One-sided permutation p, 10⁴ permutations. Also reported at the low and high targets and at w = 1.
-2. **Prediction 3 (B, C).** For each unit, the spread (maximum minus minimum) of the best λ over the low, medium and high targets and w = 1. The 95% range expected from tuning noise comes from repeating the selection on 200 bootstrap resamples of the seed-2 samples.
-   - B: a unit is a group; the prediction holds if at least 9 of 12 are within range.
-   - C: a unit is a (pair, pj), averaged over its 3 replicates; the prediction holds if at least 6 of 8 are within range.
-3. **Prediction 1 (C).** For each pair, Spearman correlation between pj and the best λ at the medium target, over 12 models (4 pj × 3 replicates). One-sided permutation p. λ̂* against pj (4 points per pair) is described, not tested.
-4. **Practical (B).** At the medium target, the test-set hit rate of the theory constant, the theory schedule, and the constant λ chosen on seed 2, each minus the better of pure joint and pure product (also chosen on seed 2). The result is the mean across groups, with a sign count and a paired permutation p.
+1. **Prediction 1.** Spearman correlation between log(m / n) and the best λ at the medium target, over the 24 models. One-sided permutation p, 10⁴ permutations. The same correlation is reported for λ̂* (6 condition values).
+2. **Prediction 3.** Spearman correlation between the leave-one-out λ̂* and the best λ at the medium target, over the 24 models. One-sided permutation p.
+3. **Prediction 2.** Per condition, the spread of the best λ over the three targets and w = 1, using hit rate and KID averaged over its 4 replicates. It is compared with the 95% range from 200 bootstrap resamples of the tuning samples. The prediction holds if at least 5 of 6 conditions are within range.
+4. **Practical.** At the medium target, on the test set, the hit rate of each of these, minus the better of pure joint and pure product (chosen on the tuning set):
+   - the theory constant,
+   - the theory schedule,
+   - the constant λ chosen on the tuning set.
 
-Exploratory, with no tests: λ̂* against cell size and against |log-lift| across groups (predictions 1 and 2 in B), and the λ̂*(t) profiles.
+   The result is the mean over the 24 models, with a sign count and a paired permutation p.
 
-Not planned unless asked: an independent bias estimate from the step-2 classifiers' joint and single heads, crossed with the flow models' D.
+## 9. Compute
 
-## 9. Compute (from measured job times)
+Measured basis: a 20k-step pair fine-tune took about 1 h 05 min. A 1,000-sample evaluation cell took about 25 s.
 
-| Stage | Size | GPU time |
+| Stage | Jobs | GPU time |
 |---|---|---|
-| B training | 4 runs × about 3 h | 12 h |
-| B fields | 4 models × 12 groups × 20 t × at most 256 images | < 1 h |
-| B sampling | 12 groups × 4 w × 10 methods × 2 seeds = 960 cells per model, about 25–30 s each, × 5 models (4 replicates + `bal_s0`) | about 37 h |
-| C training | 24 runs × about 1 h 05 min | 26 h |
-| C fields | 24 models × 20 t × at most 256 images | < 1 h |
-| C sampling | 24 models × 10 methods × 4 w × 2 seeds × n = 4,000, about 1 h per model | about 26 h |
-| **Total** | | **about 103 GPU-hours** |
+| Count and build training sets | 1 CPU job | – |
+| Training: 24 models × 10k steps, about 35 min + validation | array of 24 | about 16 h |
+| Moments: 24 models × 20 t × 182 images, then plug-ins | 1 job | about 1 h |
+| Sampling: 24 models × 10 methods × 4 w × 2 noise sets × 2,000 | array of 24 | about 24 h |
+| **Total** | | **about 41 GPU-hours** |
 
-- Jobs run as arrays, with 24 GB memory and 8 CPUs, matching the measured jobs.
-- The theory methods run after the field jobs. In C, they wait until all 3 replicates at that pj exist.
+**Wall time.**
+1. The 24 training jobs run at once, about 45 min.
+2. The moments job runs once every replicate exists, about 1 h.
+3. The 24 sampling jobs run at once, about 1 h each.
+
+With free GPUs that is about 3 h, so queueing is the main uncertainty. It fits well inside 24 h. Each stage is submitted by hand after the previous one finishes.
 
 ## 10. Code (left to the builder unless stated)
 
 | File | Purpose |
 |---|---|
-| `celebaflow/guidance_mix.py` | the mixed velocity for a constant λ or λ(t); reuses `guidance_terms` and `velocity` from `step3_sample.py` |
-| `celebaflow/bias_variance.py` | J and P on the evaluation points, the estimators in section 5, plug-ins and confidence intervals |
-| `celebaflow/mix_eval.py` | B cells, reusing `step3_eval.evaluate_cell` with a test-only reference |
-| `celebaflow/pair_mix_eval.py` | C cells, using test AB images and `celeba_aug` |
-| `celebaflow/mix_plots.py` | summaries, the pre-specified tests, figures |
+| `celebaflow/count_sets.py` | builds the role index lists for every (condition, replicate) and for val; writes them with their counts |
+| `train_flow.py` | new `--sets` option: read a role index file and train on it with uniform batches and fixed labels, no random dropout; validation loss every 1k steps, keeping the best EMA checkpoint |
+| `celebaflow/guidance_mix.py` | the mixed velocity for a constant λ or λ(t) |
+| `celebaflow/bias_variance.py` | J and P on the evaluation points, estimators, leave-one-out plug-ins, jackknife |
+| `celebaflow/pair_mix_eval.py` | evaluation cells on the tuning and test noise, using `celeba_aug` |
+| `celebaflow/mix_plots.py` | best-λ selection, the pre-specified tests, figures |
 
-Training changes:
-- `train_flow.py` gets `--bootstrap_seed`, which resamples the training indices with replacement once before training; the default is off.
-- C uses the existing fixed-reveal path (no `--resample_obs`). With `--bootstrap_seed`, the reveal is drawn on the resampled images, so a duplicated image gets one reveal per copy.
-
-Tests follow the existing pattern in `tests/`.
+Tests follow `tests/`.
 
 ## 11. Risks
 
-- **Few replicates.** With R = 4 (B) and R = 3 (C), the moments, and above all b̂², are noisy. The jackknife intervals on λ̂* show how noisy. If they cover most of [0, 1], test 1 has little power, and that will be said.
-- **Few joint images at low pj.** At pj = 0.03, Blond+Male has about 18 jointly revealed images. J may then be poorly trained, which is the regime the theory predicts favours the product.
-- **Noisy KID.** Test-only references have about half as many images as before (about 190 for group #9), so KID and the matched-quality interpolation are noisier. The tuning/test split guards against selection bias, not against this noise.
-- **Bootstrap replicates hold less data.** Each replicate keeps about 63% unique images, so its variance is that of a smaller dataset than `bal_s0`'s. This biases λ̂* toward the product, in a known direction.
-- **The unbiased-J assumption.** If J carries network approximation error that P does not, the measured b̂² mixes dependence with that error.
+- **Few replicates.** R = 4 makes b̂² and λ̂* noisy. The jackknife shows how noisy. If λ̂* spans most of [0, 1], tests 1 and 2 have little power, and that will be said.
+- **Small references.** 182 val and 180 test AB images make KID noisy, and the matched-quality interpolation with it.
+- **Memorization at small m.** At m = 25, each joint image is seen thousands of times. Validation-loss selection guards against this only partly, since it uses one criterion for all four roles.
+- **Overlap across replicates.** AB overlap at large m lowers the measured variance there, which pushes λ̂* toward the joint at m = 400.
+- **The unbiased-J assumption.** Approximation error in J that P lacks would show up as bias.

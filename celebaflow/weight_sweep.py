@@ -15,7 +15,7 @@ import argparse
 import json
 from pathlib import Path
 
-TOTALS = (0.5, 1.0, 2.0, 4.0)
+TOTALS = (0.5, 1.0, 2.0, 4.0, 8.0)
 SHARES = (0.0, 0.25, 0.5, 0.75, 1.0)
 INK, MUTED, GRID = "#0b0b0b", "#52514e", "#e4e3df"
 
@@ -76,17 +76,17 @@ def plot(args):
 
     totals = sorted({r["total"] for r in rows})
     xi = {t: i for i, t in enumerate(totals)}
-    panels = [("A & B", lambda r: r["categories"]["A & B"], f"Fraction {names[0]} & {names[1]}", "viridis", 1),
-              ("KID", lambda r: r["kid_vs_real_AB"], r"KID ($\times 10^{-3}$)", "viridis_r", 1e3)]
+    panels = [("A & B", lambda r: r["categories"]["A & B"], f"Fraction {names[0]} & {names[1]}", "viridis", 1, False),
+              ("KID", lambda r: r["kid_vs_real_AB"], r"KID ($\times 10^{-3}$)", "viridis_r", 1e3, True)]
 
     figsize = (17, 6.5)
     s = figsize[0] / 10 * 0.75
     plt.rcParams.update({"font.size": 20 * s, "axes.labelsize": 26 * s, "xtick.labelsize": 22 * s,
                          "ytick.labelsize": 22 * s, "axes.labelcolor": INK})
     fig, axes = plt.subplots(1, len(panels), figsize=figsize)
-    for ax, (_, get, label, cmap, scale) in zip(axes, panels):
+    for ax, (_, get, label, cmap, scale, log) in zip(axes, panels):
         sc = ax.scatter([xi[r["total"]] for r in rows], [r["share_A"] for r in rows],
-                        c=[get(r) * scale for r in rows], cmap=cmap, s=1400, edgecolors=MUTED, linewidths=0.8)
+                        c=[get(r) * scale for r in rows], cmap=cmap, norm="log" if log else None, s=1400, edgecolors=MUTED, linewidths=0.8)
         cb = fig.colorbar(sc, ax=ax, pad=0.03)
         cb.set_label(label)
         cb.outline.set_visible(False)

@@ -62,11 +62,18 @@ A classifier appears in only two places, and neither guides sampling:
 
 Natural rates in train: P(Male | Blond) = 0.0572, P(Blond | Male) = 0.0203, P(Blond, Male) = 0.0085.
 
+**Extra blond-male reference images (chosen by the user).** 182 val and 180 test AB images are too few for KID. So 200 train AB images are held out once, with a fixed seed, and never enter any flow model's training set:
+- 100 are added to the tuning reference, giving 282;
+- 100 are added to the test reference, giving 280;
+- the AB pool left for training sets is 1,187.
+
+The judge was trained on the whole train split, including these 200 images. So the real hit rate is computed only on the original 182 val and 180 test images. KID uses Inception features, not the judge, so it uses all 282 and 280.
+
 **How each split is used.**
 
 | Split | Used for |
 |---|---|
-| train | drawing every flow model's training set (section 4); the judge was trained on it |
+| train | drawing every flow model's training set (section 4), except the 200 held-out AB images; the judge was trained on all of it |
 | val | choosing everything: checkpoint selection for each flow model (validation loss), the evaluation points for the moments and λ̂*, the KID reference and real hit rate on the tuning noise, and therefore the choice of best λ |
 | test | final scoring only: the KID reference, the real hit rate and all reported numbers on the test noise |
 
@@ -115,7 +122,11 @@ Each training set is built from the train split with these absolute numbers of i
 - q_A and q_B set what fraction of the A-only and B-only images are, in truth, blond men.
 
 **What q does.** The A-only condition learns p_train(x | A) = (1 − q_A)·p(x | A¬B) + q_A·p(x | AB), and likewise for B.
-- At q = 0, the single terms never see a blond man. P then combines "blond woman" with "dark-haired man", and its bias relative to J should be largest.
+- At q = 0, the A-only set holds only blond women and the B-only set only non-blond men.
+  - The Blond term then learns "what blond women look like" and the Male term "what non-blond men look like". Their sum has never seen how blondness appears on a man.
+  - The Blond term also carries features that come with being a woman in that set, which pull against the Male term.
+  - P's bias relative to J should be largest here.
+  - Even at the natural rate, 94% of the blond set are women, so the bias is already there; q = 0 removes the last 5.7%.
 - As q grows, the single-label data contain more of the joint population, and P's bias should shrink.
 - So q changes the bias b directly, while the variance knobs stay fixed.
 - The natural values are q_A = 0.0572 and q_B = 0.0203 (from the train counts). In this proof of concept both move together through one scale κ: q_A = κ·0.0572 and q_B = κ·0.0203.
@@ -138,19 +149,19 @@ Each training set is built from the train split with these absolute numbers of i
 
 - **Why this layout.** A full grid would need hundreds of conditions. One-at-a-time moves show each knob's effect, and the center is shared by every axis.
 - **Blond-male images used**, for the joint plus the AB shares of the A-only, B-only and unconditional roles:
-  - largest at n_high: 100 + 686 + 244 + 136 = 1,166 of 1,387 ✓;
+  - largest at n_high: 100 + 686 + 244 + 136 = 1,166 of the 1,187 left after the holdout ✓ (tight);
   - at q_high: 100 + 572 + 203 + 136 = 1,011 ✓;
   - at m_high: 400 + 229 + 81 + 136 = 846 ✓.
 
 **Replicates.** R = 4 per condition (s = 1–4), so 36 models.
 - A replicate is **not** a bootstrap. Bootstrapping would draw a same-size set with replacement from one fixed training set.
 - Instead, replicate s draws each role afresh **without replacement** from the train-split pools, with seed s, which also seeds training.
-- Each role is much smaller than its pool. For example, A-only at n_A = 4,000 is drawn from 22,880 blond women, and B-only from 66,874 dark-haired men. So replicates are close to independent samples from the population. That is the variance the theory refers to, and it is closer to it than a bootstrap would be.
-- The exception is the AB pool (1,387). Within a replicate its images are distinct across roles. Across replicates they overlap: at m = 400, about 29% of the joint images are expected to be shared between two replicates.
+- Each role is much smaller than its pool. For example, A-only at n_A = 4,000 is drawn from 22,880 blond women, and B-only from 66,874 non-blond men. So replicates are close to independent samples from the population. That is the variance the theory refers to, and it is closer to it than a bootstrap would be.
+- The exception is the AB pool (1,187 after the holdout). Within a replicate its images are distinct across roles. Across replicates they overlap: at m = 400, about 34% of the joint images are expected to be shared between two replicates (400/1,187).
 
 **Training.**
 - Fine-tune from stage 1: 10,000 steps, batch 256, lr 1e-4 with 1k warmup, EMA 0.999.
-- Every 1,000 steps, compute validation loss with the EMA weights. The validation set uses the same four roles, built from val images with the same composition rules and with all 182 val AB images in the joint role. The loss uses fixed (x0, t) draws per image.
+- Every 1,000 steps, compute validation loss with the EMA weights. The validation set uses the same four roles, built from val images with the same composition rules and with the 282 tuning-reference AB images in the joint role. The loss uses fixed (x0, t) draws per image.
 - The checkpoint with the lowest mean of the four roles' losses is kept.
 
 ## 5. Moments: what they are and how they are measured
@@ -178,7 +189,7 @@ At a single t, the same formula gives λ*(t).
 
 **Evaluation points.**
 - t ∈ {0.025, 0.075, …, 0.975} (20 values).
-- x = (1 − t)·x0 + t·x1, with x1 the 182 val AB images and x0 a fixed normal draw per image (noise seed 4).
+- x = (1 − t)·x0 + t·x1, with x1 the 282 tuning-reference AB images (182 val + 100 held out from train) and x0 a fixed normal draw per image (noise seed 4).
 - The same points are used for every model.
 
 **Estimators**, per condition from its R = 4 replicates, at each (x, t). J̄ and P̄ are replicate means and D_r = J_r − P_r:
@@ -218,13 +229,13 @@ At a single t, the same formula gives λ*(t).
 
 | Noise set | Role | Reference images |
 |---|---|---|
-| tuning (seed 2) | choose λ | 182 val AB images |
-| test (seed 3) | report | 180 test AB images |
+| tuning (seed 2) | choose λ | KID: 282 AB images (182 val + 100 held out from train); real hit rate: the 182 val images |
+| test (seed 3) | report | KID: 280 AB images (180 test + 100 held out from train); real hit rate: the 180 test images |
 
 **Metrics per cell.**
 - **Hit rate:** the share of samples for which the judge gives p > 0.5 for both Blond_Hair and Male.
 - **Real hit rate:** the same on the reference AB images. It is the ceiling for a faithful sampler.
-- **KID (conditional):** between the samples and the reference AB images only, using Inception-v3 pool features and the polynomial kernel (`celebaflow/fid.py`).
+- **KID (conditional):** between the samples and the reference AB images only, using Inception-v3 pool features and the polynomial kernel (`celebaflow/fid.py`). Every KID is reported with a standard error from 200 bootstrap resamples of the reference images.
 - **Fidelity gap:** |hit − hit_real|.
 
 **Best λ at matched quality.** Computed on the tuning set, per model.
@@ -263,7 +274,7 @@ Measured basis: a 20k-step pair fine-tune took about 1 h 05 min. A 1,000-sample 
 |---|---|---|
 | Count and build training sets | 1 CPU job | – |
 | Training: 36 models × 10k steps, about 35 min + validation | array of 36 | about 24 h |
-| Moments: 36 models × 20 t × 182 images, then plug-ins | 1 job | about 1 h |
+| Moments: 36 models × 20 t × 282 images, then plug-ins | 1 job | about 1.5 h |
 | Sampling: 36 models × 8 methods × 4 w × (500 tuning + 1,500 test) | array of 36 | about 22 h |
 | **Total** | | **about 47 GPU-hours** |
 
@@ -293,7 +304,8 @@ Tests follow `tests/`.
 
 - **Few replicates.** R = 4 makes b̂² and λ̂* noisy. The jackknife shows how noisy. If λ̂* spans most of [0, 1], the λ̂* tests (the λ̂* parts of tests 1–2, and test 4) have little power, and that will be said.
 - **q changes the meaning of the single conditions.** At κ ≠ 1, "Blond" in the model means a blond population with an unnatural share of men. That is intended, since it is how the bias is manipulated, but samples guided by single terms are not natural-marginal samples there.
-- **Small references.** 182 val and 180 test AB images make KID noisy, and the matched-quality interpolation with it.
+- **Small references.** Even with the holdout, 282 and 280 AB images make KID noisy, and the matched-quality interpolation with it. The bootstrap standard errors show how noisy.
+- **Held-out images come from train.** The 200 held-out images share the train split's collection with the training images. They are never trained on, but they are not an independent split like val and test.
 - **One factor at a time.** It shows each knob's effect at the center only. Interactions between knobs, for example whether m matters more when the single-label data is scarce, are not measured.
 - **Memorization at small m.** At m = 25, each joint image is seen thousands of times. Validation-loss selection guards against this only partly, since it uses one criterion for all four roles.
 - **Overlap across replicates.** AB overlap at large m lowers the measured variance there, which pushes λ̂* toward the joint at m = 400.

@@ -23,7 +23,7 @@ A classifier appears in only two places, and neither guides sampling:
 - Reading guidance at weight w as sampling from p(x)·p(A, B | x)^w, w scales the error by w² but leaves λ* unchanged.
 
 **Predictions this proof of concept can test:**
-1. The best λ rises with the number of joint training images m and falls with the number of single-label images n.
+1. The best λ rises with the number of joint training images m and falls with the number of single-label images: n_A shown Blond, n_B shown Male.
 2. The best λ is the same at every w.
 3. λ̂* computed from measured moments matches the λ that gives the best samples.
 
@@ -92,21 +92,37 @@ Each training set is built from the train split with these absolute numbers of i
 | Role | Label shown y | Images | Composition |
 |---|---|---|---|
 | joint | (1, 1) | m | AB images |
-| A only | (1, 0) | n | round(0.0572·n) AB + the rest A¬B (natural composition of blond images) |
-| B only | (0, 1) | n | round(0.0203·n) AB + the rest ¬AB (natural composition of male images) |
+| A only | (1, 0) | n_A | round(0.0572·n_A) AB + the rest A¬B (natural composition of blond images) |
+| B only | (0, 1) | n_B | round(0.0203·n_B) AB + the rest ¬AB (natural composition of male images) |
 | unconditional | (0, 0) | 16,000 | drawn from all four cells at their natural train proportions |
 
+The three knobs m, n_A and n_B set the imbalance between the joint and each single-label condition, and between A and B, independently.
+
 - Within one training set, every image appears in exactly one role, so the AB images in different roles are distinct. The joint images are exactly m distinct images.
-- Batches are drawn uniformly from the training set. There is no group reweighting and no random label dropout: the unconditional role is the CFG "drop" data, with a fixed count. So the number of training examples behind each condition is set exactly by m, n and 16,000.
+- Batches are drawn uniformly from the training set. There is no group reweighting and no random label dropout: the unconditional role is the CFG "drop" data, with a fixed count. So the number of training examples behind each condition is set exactly by m, n_A, n_B and 16,000.
 - The A-only and B-only roles keep the natural share of AB images, so single-term data follow the true marginals p(x | A) and p(x | B).
 
-**Grid.** m ∈ {25, 100, 400} × n ∈ {2,000, 8,000} gives 6 conditions.
-- Largest AB use, at m = 400 and n = 8,000: 400 + 458 + 162 + about 136 = 1,156 of 1,387. ✓
+**Conditions.** A center point, with each knob moved alone (one factor at a time), gives 7 conditions:
 
-**Replicates.** R = 4 per condition (s = 1–4), so 24 models.
+| Condition | m | n_A | n_B | Varies |
+|---|---|---|---|---|
+| center | 100 | 4,000 | 4,000 | – |
+| m_low | 25 | 4,000 | 4,000 | m |
+| m_high | 400 | 4,000 | 4,000 | m |
+| n_low | 100 | 1,000 | 1,000 | single-label size, balanced |
+| n_high | 100 | 12,000 | 12,000 | single-label size, balanced |
+| A_scarce | 100 | 1,000 | 12,000 | A/B imbalance |
+| B_scarce | 100 | 12,000 | 1,000 | A/B imbalance |
+
+- **Why this layout.** A full 3 × 3 × 3 grid would need 27 conditions, beyond the budget. One-at-a-time moves show each knob's effect, and the center is shared by all three axes.
+- **Blond-male images used**, for the joint plus the AB shares of the A-only, B-only and unconditional roles:
+  - largest at n_high: 100 + 686 + 244 + 136 = 1,166 of 1,387 ✓;
+  - at m_high: 400 + 229 + 81 + 136 = 846 ✓.
+
+**Replicates.** R = 4 per condition (s = 1–4), so 28 models.
 - Replicate s draws its whole training set afresh from the train pools, with seed s, which also seeds training.
 - The non-AB pools are far larger than any role, so replicates are close to independent samples of the population.
-- AB images are drawn without replacement within a replicate. Across replicates they overlap more as m grows: at m = 400, about 29% expected.
+- AB images are drawn without replacement within a replicate. Across replicates they overlap more as m grows: at m = 400, about 29% of the joint images are expected to be shared between two replicates.
 
 **Training.**
 - Fine-tune from stage 1: 10,000 steps, batch 256, lr 1e-4 with 1k warmup, EMA 0.999.
@@ -175,7 +191,7 @@ At a single t, the same formula gives λ*(t).
 
 **Weights.** w ∈ {1, 2, 4, 8}. Every metric is computed at every w.
 
-**Samples.** n = 2,000 per cell. A cell is (model, method, w, noise set). All cells in a noise set start from the same x0.
+**Samples.** 1,000 per cell on the tuning set and 2,000 on the test set. A cell is (model, method, w, noise set). All cells in a noise set start from the same x0.
 
 | Noise set | Role | Reference images |
 |---|---|---|
@@ -199,15 +215,21 @@ At a single t, the same formula gives λ*(t).
 
 These are fixed before training. λ is chosen on the tuning set. Every reported number comes from the test set.
 
-1. **Prediction 1.** Spearman correlation between log(m / n) and the best λ at the medium target, over the 24 models. One-sided permutation p, 10⁴ permutations. The same correlation is reported for λ̂* (6 condition values).
-2. **Prediction 3.** Spearman correlation between the leave-one-out λ̂* and the best λ at the medium target, over the 24 models. One-sided permutation p.
-3. **Prediction 2.** Per condition, the spread of the best λ over the three targets and w = 1, using hit rate and KID averaged over its 4 replicates. It is compared with the 95% range from 200 bootstrap resamples of the tuning samples. The prediction holds if at least 5 of 6 conditions are within range.
+1. **Prediction 1**, two tests, each with a one-sided permutation p (10⁴ permutations), using the best λ at the medium target:
+   - **m axis:** Spearman between m and the best λ over the 12 models of m_low, center and m_high. Predicted positive.
+   - **single-label axis:** Spearman between n (= n_A = n_B) and the best λ over the 12 models of n_low, center and n_high. Predicted negative.
+
+   The same correlations are reported for λ̂*.
+2. **Prediction 3.** Spearman between the leave-one-out λ̂* and the best λ at the medium target, over all 28 models. One-sided permutation p.
+3. **Prediction 2.** Per condition, the spread of the best λ over the three targets and w = 1, using hit rate and KID averaged over its 4 replicates. It is compared with the 95% range from 200 bootstrap resamples of the tuning samples. The prediction holds if at least 6 of 7 conditions are within range.
 4. **Practical.** At the medium target, on the test set, the hit rate of each of these, minus the better of pure joint and pure product (chosen on the tuning set):
    - the theory constant,
    - the theory schedule,
    - the constant λ chosen on the tuning set.
 
-   The result is the mean over the 24 models, with a sign count and a paired permutation p.
+   The result is the mean over the 28 models, with a sign count and a paired permutation p.
+
+Exploratory, with no tests: the A/B imbalance conditions. If P's variance is set by its scarcer term, A_scarce and B_scarce should both sit close to n_low in best λ and λ̂*, not halfway to n_high. Whether scarce blond data or scarce male data matters more shows in σ̂_P² and in the per-term variances, reported separately.
 
 ## 9. Compute
 
@@ -216,15 +238,15 @@ Measured basis: a 20k-step pair fine-tune took about 1 h 05 min. A 1,000-sample 
 | Stage | Jobs | GPU time |
 |---|---|---|
 | Count and build training sets | 1 CPU job | – |
-| Training: 24 models × 10k steps, about 35 min + validation | array of 24 | about 16 h |
-| Moments: 24 models × 20 t × 182 images, then plug-ins | 1 job | about 1 h |
-| Sampling: 24 models × 10 methods × 4 w × 2 noise sets × 2,000 | array of 24 | about 24 h |
-| **Total** | | **about 41 GPU-hours** |
+| Training: 28 models × 10k steps, about 35 min + validation | array of 28 | about 19 h |
+| Moments: 28 models × 20 t × 182 images, then plug-ins | 1 job | about 1 h |
+| Sampling: 28 models × 10 methods × 4 w × (1,000 tuning + 2,000 test) | array of 28 | about 25 h |
+| **Total** | | **about 45 GPU-hours** |
 
 **Wall time.**
-1. The 24 training jobs run at once, about 45 min.
+1. The 28 training jobs run at once, about 45 min.
 2. The moments job runs once every replicate exists, about 1 h.
-3. The 24 sampling jobs run at once, about 1 h each.
+3. The 28 sampling jobs run at once, about 1 h each.
 
 With free GPUs that is about 3 h, so queueing is the main uncertainty. It fits well inside 24 h. Each stage is submitted by hand after the previous one finishes.
 
@@ -245,6 +267,7 @@ Tests follow `tests/`.
 
 - **Few replicates.** R = 4 makes b̂² and λ̂* noisy. The jackknife shows how noisy. If λ̂* spans most of [0, 1], tests 1 and 2 have little power, and that will be said.
 - **Small references.** 182 val and 180 test AB images make KID noisy, and the matched-quality interpolation with it.
+- **One factor at a time.** It shows each knob's effect at the center only. Interactions between knobs, for example whether m matters more when the single-label data is scarce, are not measured.
 - **Memorization at small m.** At m = 25, each joint image is seen thousands of times. Validation-loss selection guards against this only partly, since it uses one criterion for all four roles.
 - **Overlap across replicates.** AB overlap at large m lowers the measured variance there, which pushes λ̂* toward the joint at m = 400.
 - **The unbiased-J assumption.** Approximation error in J that P lacks would show up as bias.

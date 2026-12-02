@@ -109,7 +109,7 @@ The joint condition for group S is therefore trained only on train images in cel
 | Model | Training images | Status |
 |---|---|---|
 | `bal_s0` | the full train split, seed 0 | exists: `results/celeba/step3_full/balanced/ckpt.pt` |
-| `bal_boot1`, `bal_boot2` | a bootstrap resample of the train split (162,770 indices drawn with replacement), with resample seed = training seed = 1 or 2 | new |
+| `bal_boot1` … `bal_boot4` | a bootstrap resample of the train split (162,770 indices drawn with replacement), with resample seed = training seed = 1, 2, 3 or 4 | new |
 
 All use `--steps 30000 --batch 256` with the other step-3 defaults. The resample is drawn once before training and is not stratified, so cell sizes vary between replicates. That variation is part of the data variance being measured.
 
@@ -121,20 +121,18 @@ So **pj sets how much of the flow model's training data reaches the joint condit
 
 **Batches.** Batches are drawn with group fractions 0.15 / 0.3 / 0.3 / 0.25 for AB / A-only / B-only / neither images (Ethan's recorded `--group_frac`). The expected share of examples trained on y = (1, 1) is 0.15 · pj · 0.7² · 0.9 = 0.066·pj.
 
-**Open choice: which version of the manipulation.** Two versions exist in the code, and they manipulate different things:
-
-| Version | Rule | What changes with pj |
-|---|---|---|
-| (i) resampled (`--resample_obs`, Ethan's setting) | the reveal is redrawn every time an AB image is drawn | the number of joint training examples (exposures). Over 20k steps every AB image is eventually shown with both labels, so the number of distinct images behind J is fixed at all 587 / 1,978. |
-| (ii) fixed | the reveal is drawn once per image before training, so a fixed fraction pj of AB images are the only ones ever shown with both labels | the number of distinct images behind J (for example about 18, 59, 176 and 352 of 587 at pj = 0.03, 0.1, 0.3, 0.6), and their exposures with them |
-
-The theory is about the number of datapoints, so version (ii) is the direct test. Version (i) tests exposure only.
+**Fixed reveal (chosen by the user).**
+- The reveal is drawn once per training image before training, not redrawn each time the image is used. That is the code path without `--resample_obs`.
+- A fixed fraction pj of the AB images are the only images ever shown with y = (1, 1). Every other AB image always shows the same single label.
+- So pj sets the number of distinct images the joint condition learns from: for Blond+Male about 18, 59, 176 and 352 of 587 at pj = 0.03, 0.1, 0.3 and 0.6; for Glasses+Female about 59, 198, 593 and 1,187 of 1,978.
+- Exposures of the joint condition scale with pj too, because the batch share of AB images is fixed.
+- This differs from Ethan's resampled reveal (`--resample_obs`). There, every AB image is eventually shown with both labels, so pj changes only the number of exposures, not the number of distinct images.
 
 **Runs.** 2 pairs × pj ∈ {0.03, 0.1, 0.3, 0.6} × bootstrap replicate s ∈ {0, 1, 2}, 24 runs in all:
-- Ethan's recorded settings: `--clean --steps 20000 --lr 1e-4 --ema 0.999 --group_frac 0.15,0.3,0.3,0.25`, plus the chosen version;
-- each on a bootstrap resample of the cleaned train images, with resample seed = training seed = s.
+- settings: `--clean --steps 20000 --lr 1e-4 --ema 0.999 --group_frac 0.15,0.3,0.3,0.25 --p_joint pj`, without `--resample_obs`;
+- each on a bootstrap resample of the cleaned train images, with resample seed = training seed = s. The seed also sets which AB images get the joint reveal.
 
-The existing seed-only runs at pj 0.1 and 0.3 (`results/celeba/ethan_cfg/`, version (i)) are kept for comparison.
+The earlier runs in `results/celeba/ethan_cfg/` used the resampled reveal, so they are not replicates here and are not reused.
 
 **Known side effect.** As pj rises, AB images show a single label less often. A-only and B-only images supply most of the single-label data and are unaffected.
 
@@ -173,22 +171,26 @@ where the sums run over the evaluation points. This is the constant λ with the 
 - The same points are used for every model.
 - Noised real images are where the conditional score matters, and using them keeps the moments independent of which guidance method is sampling.
 
-**Estimators** from R replicate models (R = 2 for B: `bal_boot1`, `bal_boot2`; R = 3 for C, per pair and pj). At each (x, t), with J̄ and P̄ the means over replicates:
+**Estimators** from R replicate models (R = 4 for B: `bal_boot1` … `bal_boot4`; R = 3 for C, per pair and pj). At each (x, t), with J̄ and P̄ the means over replicates and D_r = J_r − P_r:
 
 | Estimate | Formula |
 |---|---|
 | σ̂_J² | 1/(R − 1) · Σ_r ‖J_r − J̄‖² |
 | σ̂_P² | 1/(R − 1) · Σ_r ‖P_r − P̄‖² |
 | ĉ | 1/(R − 1) · Σ_r ⟨J_r − J̄, P_r − P̄⟩ |
-| b̂² | ‖P̄ − J̄‖² − (σ̂_J² + σ̂_P² − 2ĉ)/R |
+| b̂² | 1/(R(R − 1)) · Σ_{r ≠ s} ⟨D_r, D_s⟩ |
 
-The correction in b̂² removes the part of ‖P̄ − J̄‖² that comes from replicate noise.
+- b̂² uses only products of different replicates. Their noise is independent, so the estimate is unbiased for ‖b‖². It equals ‖D̄‖² − (σ̂_J² + σ̂_P² − 2ĉ)/R.
+- It is still noisy: J's high variance passes into D. It can come out negative when b is small.
+- b̂² is reported unclipped and clipped at 0 inside λ̂*.
+- A replicate's error comes from one trained network, so it is correlated across all evaluation points. Averaging over (x, t) does not reduce it much; the effective sample size is about R.
 
 **Plug-ins.**
 - λ̂* (constant) puts these estimates into λ*.
 - λ̂*(t) is the same formula restricted to one t, interpolated linearly between grid points for the theory schedule.
 - B gives one λ̂* per group. C gives one per (pair, pj).
-- 95% confidence intervals come from 1,000 bootstrap resamples of the x images.
+- **Uncertainty: jackknife over replicates.** Leave out one model at a time, recompute λ̂*, and take the jackknife standard error from the R values. This measures the replicate noise that dominates.
+- A bootstrap over the x images is reported as a secondary, smaller part of the uncertainty.
 
 `bal_s0` is not a replicate (full data, not a resample), so it doesn't enter the moments.
 
@@ -230,7 +232,7 @@ That is 10 methods. A mix costs k + 2 network evaluations per step and the produ
 - The best λ at a target is the one with the highest interpolated hit rate. At w = 1 it is the smallest fidelity gap, with KID as the tiebreak.
 
 **Which models are scored.**
-- B: hit rate and KID are averaged over `bal_boot1` and `bal_boot2` per cell, because λ̂* describes them. `bal_s0` is scored as a secondary check.
+- B: hit rate and KID are averaged over `bal_boot1` … `bal_boot4` per cell, because λ̂* describes them. `bal_s0` is scored as a secondary check.
 - C: each model separately, and averaged over its 3 replicates per (pair, pj).
 
 ## 8. Pre-specified tests
@@ -244,19 +246,21 @@ These are fixed before any new sampling. λ is chosen on seed 2 and scored on se
 3. **Prediction 1 (C).** For each pair, Spearman correlation between pj and the best λ at the medium target, over 12 models (4 pj × 3 replicates). One-sided permutation p. λ̂* against pj (4 points per pair) is described, not tested.
 4. **Practical (B).** At the medium target, the test-set hit rate of the theory constant, the theory schedule, and the constant λ chosen on seed 2, each minus the better of pure joint and pure product (also chosen on seed 2). The result is the mean across groups, with a sign count and a paired permutation p.
 
-Exploratory, with no tests: λ̂* against cell size and against |log-lift| across groups (predictions 1 and 2 in B), the λ̂*(t) profiles, and seed-only vs bootstrap variance in C.
+Exploratory, with no tests: λ̂* against cell size and against |log-lift| across groups (predictions 1 and 2 in B), and the λ̂*(t) profiles.
+
+Not planned unless asked: an independent bias estimate from the step-2 classifiers' joint and single heads, crossed with the flow models' D.
 
 ## 9. Compute (from measured job times)
 
 | Stage | Size | GPU time |
 |---|---|---|
-| B training | 2 runs × about 3 h | 6 h |
-| B fields | 3 models × 12 groups × 20 t × at most 256 images | < 1 h |
-| B sampling | 12 groups × 4 w × 10 methods × 2 seeds = 960 cells per model, about 25–30 s each, × 3 models | about 22 h |
+| B training | 4 runs × about 3 h | 12 h |
+| B fields | 4 models × 12 groups × 20 t × at most 256 images | < 1 h |
+| B sampling | 12 groups × 4 w × 10 methods × 2 seeds = 960 cells per model, about 25–30 s each, × 5 models (4 replicates + `bal_s0`) | about 37 h |
 | C training | 24 runs × about 1 h 05 min | 26 h |
 | C fields | 24 models × 20 t × at most 256 images | < 1 h |
 | C sampling | 24 models × 10 methods × 4 w × 2 seeds × n = 4,000, about 1 h per model | about 26 h |
-| **Total** | | **about 80 GPU-hours** |
+| **Total** | | **about 103 GPU-hours** |
 
 - Jobs run as arrays, with 24 GB memory and 8 CPUs, matching the measured jobs.
 - The theory methods run after the field jobs. In C, they wait until all 3 replicates at that pj exist.
@@ -273,13 +277,14 @@ Exploratory, with no tests: λ̂* against cell size and against |log-lift| acros
 
 Training changes:
 - `train_flow.py` gets `--bootstrap_seed`, which resamples the training indices with replacement once before training; the default is off.
-- If C uses version (ii), the existing fixed-reveal path (no `--resample_obs`) is used as it is.
+- C uses the existing fixed-reveal path (no `--resample_obs`). With `--bootstrap_seed`, the reveal is drawn on the resampled images, so a duplicated image gets one reveal per copy.
 
 Tests follow the existing pattern in `tests/`.
 
 ## 11. Risks
 
-- **Few replicates in B.** Two replicates give noisy moments. The confidence intervals on λ̂* show this. If they cover most of [0, 1], test 1 has little power, and that will be said.
+- **Few replicates.** With R = 4 (B) and R = 3 (C), the moments, and above all b̂², are noisy. The jackknife intervals on λ̂* show how noisy. If they cover most of [0, 1], test 1 has little power, and that will be said.
+- **Few joint images at low pj.** At pj = 0.03, Blond+Male has about 18 jointly revealed images. J may then be poorly trained, which is the regime the theory predicts favours the product.
 - **Noisy KID.** Test-only references have about half as many images as before (about 190 for group #9), so KID and the matched-quality interpolation are noisier. The tuning/test split guards against selection bias, not against this noise.
 - **Bootstrap replicates hold less data.** Each replicate keeps about 63% unique images, so its variance is that of a smaller dataset than `bal_s0`'s. This biases λ̂* toward the product, in a known direction.
 - **The unbiased-J assumption.** If J carries network approximation error that P does not, the measured b̂² mixes dependence with that error.

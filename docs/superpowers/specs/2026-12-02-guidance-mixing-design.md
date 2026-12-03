@@ -232,15 +232,21 @@ At a single t, the same formula gives λ*(t).
 - ĉ = 1/(R − 1) · Σ⟨J_r − J̄, P_r − P̄⟩;
 - b̂²_raw = 1/(R(R − 1)) · Σ_{r≠s} ⟨D_r, D_s⟩. This is unbiased only if replicates share no training images.
 
-**Overlap correction** (revision 10). Replicates draw their subsets without replacement from the same train cells, so they share images. The approximation treats each field as a population value plus a mean of per-image noise, plus seed noise. Two subsets of size m out of N = 1,387 blond men then share m²/N images on average, which gives the following:
-- the between-replicate variances shrink by about (1 − f), with f = m/N;
-- the cross-products gain about f times the per-replicate variance of D.
+**Which variance, and overlap** (revision 10, ruling after the Task 16 review). Each replicate draws its subsets independently from the same train set. So the replicates are i.i.d. draws of the procedure "train on a random pool of this composition from this train set". For that procedure the raw estimators above are unbiased, overlap included: σ̂², ĉ and b̂²_raw are the primary estimates, and λ̂* is built from them.
 
-The corrected estimates are:
-- σ_J² = σ̂_J² / (1 − f), and likewise σ_P² and c;
-- b² = b̂²_raw − f · σ̂_D² / (1 − f), where σ̂_D² = 1/(R − 1) · Σ‖D_r − D̄‖².
+Overlap matters only for a different target: variation over fresh datasets from the population of all faces. Against that target, the raw estimates understate variance and overstate b² for each cell by a share of about f = (cell count)/(train cell size). The overlap is large in several cells:
 
-f uses the blond-man fraction, because J's data are the blond men. P's single-label cells overlap too, but they are drawn from much larger cells (n/22,880 and n/66,874), so their f is smaller. The correction uses the blond-man f for every term, and that choice is stated as an approximation. The corrected and uncorrected λ̂* are both reported. At m = 1,000, f = 0.72, so the correction carries most of the estimate, and that condition is flagged.
+| Cell | Overlap f |
+|---|---|
+| neither, which feeds v_∅ and so both J and P | 0.84 |
+| blond women | 0.22–0.87 |
+| blond men | 0.18–0.72 |
+
+Seed noise needs no correction. Three replicates cannot split the variance by cell, so no single correction is valid.
+
+- A sensitivity version is reported next to the primary values, using the blond-man f in the formulas σ²/(1 − f) and b² − f·σ̂_D²/(1 − f). It is labelled approximate and is never used for a test.
+- The m_high condition (f = 0.72 for blond men) is flagged in the outputs.
+- This choice is also why the reference models, which share images with every replicate, are acceptable for the field check: everything is measured relative to this train set.
 
 **Plug-in λ̂*.**
 - Each term is summed over all (x, t) first. b̂² is clipped at 0 only after summing.
@@ -259,7 +265,7 @@ f uses the blond-man fraction, because J's data are the blond men. P's single-la
 - Caveat: J_ref is itself an estimate. Its own error adds a constant to MSE_field but moves λ_field only through its correlation with the replicates.
 
 **Diagnostic for the "J unbiased" assumption.**
-- J's data are drawn the same way across the n and A/B conditions, since m is fixed at 500. So J̄ should not differ between them beyond noise: ‖J̄_a − J̄_b‖² − (σ̂²_J,a/R_a + σ̂²_J,b/R_b) ≈ 0, with σ̂² overlap-corrected.
+- J's data are drawn the same way across the n and A/B conditions, since m is fixed at 500. So J̄ should not differ between them beyond noise: ‖J̄_a − J̄_b‖² − (σ̂²_J,a/R_a + σ̂²_J,b/R_b) ≈ 0, using the raw σ̂² (unbiased for the finite-population target; the corrected σ̂² would bias it negatively).
 - Across the m conditions, the same statistic shows whether J's mean moves with m. A systematic move toward P at small m would mean J is biased there.
 
 ## 7. Guidance methods (base M(∅), Euler, 100 steps)
@@ -313,12 +319,12 @@ That is 8 methods. The candidate set for "best λ" is {0, 0.25, 0.5, 0.75, 1, 1.
 
 These are fixed before stage-2 training. λ is chosen on the tuning noise and val references. Reported numbers come from the test noise and test references.
 
-**Primary test (prediction 4).** Over the 7 conditions, Spearman correlation between λ̂* (overlap-corrected, from all replicates) and the primary best λ (from KID at w = 1, averaged over replicates).
+**Primary test (prediction 4).** Over the 7 conditions, Spearman correlation between λ̂* (raw, finite-population, from all replicates) and the primary best λ (from KID at w = 1, averaged over replicates).
 - One-sided exact permutation p. With 7 points the smallest possible p is 1/5,040.
 - Reported alongside:
   - calibration, as the mean of (λ̂* − best λ);
   - the share of models whose best λ falls inside the jackknife interval of their λ̂*;
-  - the same with the uncorrected λ̂*.
+  - the same with the approximate overlap-corrected λ̂* (sensitivity only).
 - The same analysis is run with λ_field in place of the best λ.
 
 **Secondary tests**, with Holm correction across the three:
@@ -393,7 +399,7 @@ With free GPUs that is about 4 h, so queueing is the main uncertainty. Each stag
 - **Few replicates.** R = 3 makes b̂² and λ̂* noisy, and the leave-one-out λ̂* rests on 2 models. The jackknife shows how noisy. The primary test has 7 points, so its smallest possible one-sided p is 1/7! = 1/5,040.
 - **Small references.** 182 val and 180 test images keep KID noisy. That is why the best λ comes from a quadratic fit, and why the field check, which needs no references, is reported next to it.
 - **Reference J is an estimate.** J_ref comes from 2 models trained on all 1,387 blond men, not the true g. They share images with every replicate, which makes λ_field somewhat optimistic.
-- **Overlap correction is approximate.** It assumes a field behaves like a mean over its training images. It is reliable at small m/N and fragile at m_high (f = 0.72), so corrected and uncorrected values are reported side by side.
+- **Finite-population target.** Variances and λ̂* describe training on random pools of this train set, not on fresh datasets from all faces. Against the larger target they understate variance, most where a cell is mostly used (neither f = 0.84; m_high blond men f = 0.72). An approximate correction is reported as sensitivity only.
 - **Base bias.** ∅ sees blond men at 3× their pool share, so v_∅ is slightly biased toward blond men in every condition alike.
 - **J may be biased at small m.** The class table gives J its own parameters, but at m = 250 J may still lean on what the network shares with the single terms. The section 6 diagnostic shows whether it does.
 - **One factor at a time.** Interactions between knobs are not measured.

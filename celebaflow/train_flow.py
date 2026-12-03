@@ -14,6 +14,8 @@ Step 3 (80-dim literal labels, see conditions.py), one of three exposure designs
     python -m celebaflow.train_flow --design natural --init <stage1 ckpt> --out ... --steps 30000
     python -m celebaflow.train_flow --design balanced --init <stage1 ckpt> --out ... --steps 30000
     python -m celebaflow.train_flow --design separate --attrs 17,28 --init <stage1 ckpt> --out ... --steps 10000
+Stage 2 on exact-count role sets (4-state model, validation-selected best.pt; see slurm/jobs/mix_train.sh):
+    python -m celebaflow.train_flow --sets results/celeba/mix/sets/<name>.npz --init <stage1 ckpt> --out ...
 Resumes automatically from <out>/ckpt.pt.
 """
 import argparse
@@ -22,6 +24,7 @@ import json
 import time
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import torch
 import torchvision.utils as vutils
@@ -30,6 +33,7 @@ from celebaflow.conditions import (cfg_dropout, group_literals, make_y, reveal_b
                                    reveal_natural)
 from celebaflow.data import CelebA64, observed_labels, to_float
 from celebaflow.sample import generate, model_velocity
+from celebaflow.guidance_mix import state_velocity
 from celebaflow.unet import UNet
 
 STAGE1_DEFAULTS = {"steps": 200000, "lr": 2e-4, "ema": 0.9999, "sample_every": 10000}
@@ -64,6 +68,30 @@ def build_labels(ds, args):
         "sampled_frac_AB_A_B_neither": [round(float(weights[group == k].sum() / weights.sum()), 4) for k in range(4)],
     }
     return keep.nonzero().squeeze(1), full, obs, weights, summary
+
+
+ROLE_STATE = {"uncond": 0, "a_only": 1, "b_only": 2, "joint": 3}
+
+
+def set_batch(roles, per_role, gen):
+    """One batch with exactly per_role images from each role (drawn with replacement), in role order.
+    Returns (image indices, states)."""
+    idx = [roles[r][torch.randint(len(roles[r]), (per_role,), generator=gen)] for r in ROLE_STATE]
+    state = torch.arange(4).repeat_interleave(per_role)
+    return torch.cat(idx), state
+
+
+def val_loss(model, val_images, val_states, x0, t, batch=256):
+    """Mean flow-matching loss of `model` per state, on fixed noise x0 and times t (one row per val image)."""
+    losses = torch.zeros(len(val_images), device=val_images.device)
+    with torch.no_grad():
+        for i in range(0, len(losses), batch):
+            s = slice(i, i + batch)
+            x1, tt = to_float(val_images[s]), t[s]
+            xt = (1 - tt[:, None, None, None]) * x0[s] + tt[:, None, None, None] * x1
+            pred = model(xt, tt, val_states[s])
+            losses[s] = ((pred - (x1 - x0[s])) ** 2).mean((1, 2, 3))
+    return {k: float(losses[val_states == k].mean()) for k in range(4)}
 
 
 def step3_label_fn(args, subsets):
@@ -120,6 +148,9 @@ def main():
     ap.add_argument("--resample_obs", action="store_true",
                     help="redraw which labels an AB image reveals every batch (flowtoy rule) instead of fixing them")
     ap.add_argument("--clean", action="store_true", help="drop images where classifier and CelebA disagree on the pair")
+    ap.add_argument("--sets", help="4-state role sets (count_sets npz); label dropout flags are ignored")
+    ap.add_argument("--val_sets", default="results/celeba/mix/sets/val.npz")
+    ap.add_argument("--val_every", type=int, default=1000)
     ap.add_argument("--design", choices=["natural", "balanced", "separate"], help="step-3 exposure design")
     ap.add_argument("--groups", default="figures/celeba/step3/groups_small.csv", help="step 3: the evaluated groups")
     ap.add_argument("--attrs", help="design separate: the attributes this model is conditioned on, e.g. 17,28")
@@ -142,7 +173,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
     assert (args.design == "separate") == bool(args.attrs), "--attrs goes with --design separate"
-    for k, v in (STAGE2_DEFAULTS if args.pair or args.design else STAGE1_DEFAULTS).items():
+    for k, v in (STAGE2_DEFAULTS if args.pair or args.design or args.sets else STAGE1_DEFAULTS).items():
         if getattr(args, k) is None:
             setattr(args, k, v)
 
@@ -160,6 +191,18 @@ def main():
         print("labels:", json.dumps(summary), flush=True)
         json.dump(summary, open(out / "labels_summary.json", "w"), indent=2)
         images, full, obs, weights = ds.images[idx].to(dev), full.to(dev), obs.to(dev), weights.to(dev)
+    elif args.sets:
+        images = torch.from_numpy(np.load(args.data)["images"]).permute(0, 3, 1, 2).contiguous().to(dev)
+        assert args.batch % 4 == 0, "--batch is split evenly over the 4 roles"
+        roles = {r: torch.from_numpy(a) for r, a in np.load(args.sets).items() if r in ROLE_STATE}
+        val = np.load(args.val_sets)  # the role arrays hold global image indices
+        val_idx = torch.cat([torch.from_numpy(val[r]) for r in ROLE_STATE])
+        val_states = torch.cat([torch.full((len(val[r]),), s) for r, s in ROLE_STATE.items()]).to(dev)
+        gv = torch.Generator().manual_seed(5)
+        val_x0 = torch.randn(len(val_idx), 3, 64, 64, generator=gv).to(dev)
+        val_t = torch.rand(len(val_idx), generator=gv).to(dev)
+        val_images = images[val_idx.to(dev)]
+        set_gen = torch.Generator().manual_seed(args.seed)
     else:
         images = ds.images.to(dev)
     if args.design:
@@ -172,7 +215,7 @@ def main():
         json.dump(summary, open(out / "labels_summary.json", "w"), indent=2)
     print(f"{len(images)} training images on {dev}", flush=True)
 
-    model = UNet(n_labels, ch=args.ch, dropout=args.dropout).to(dev)
+    model = UNet(n_labels, 4 if args.sets else 0, ch=args.ch, dropout=args.dropout).to(dev)
     if args.init:
         missing, unexpected = model.load_state_dict(torch.load(args.init, map_location=dev)["ema"], strict=False)
         assert not unexpected and all(k.startswith("yemb") for k in missing), (missing, unexpected)
@@ -181,13 +224,14 @@ def main():
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0)
     print(f"params: {sum(p.numel() for p in model.parameters()) / 1e6:.1f}M", flush=True)
 
-    step = 0
+    step, best_val, best_step = 0, float("inf"), 0
     if (out / "ckpt.pt").exists():
         ck = torch.load(out / "ckpt.pt", map_location=dev)
         model.load_state_dict(ck["model"])
         ema.load_state_dict(ck["ema"])
         opt.load_state_dict(ck["opt"])
         step = ck["step"]
+        best_val, best_step = ck.get("best_val", best_val), ck.get("best_step", best_step)
         print("resumed at step", step, flush=True)
     fwd = torch.compile(model) if args.compile else model
 
@@ -201,11 +245,15 @@ def main():
         y_fixed = preview_labels(groups, attrs).to(dev)
         x0_fixed = x0_fixed[:len(y_fixed)]
 
+    valf = open(out / "val.jsonl", "a")
     logf = open(out / "log.jsonl", "a")
     t_start, running, n_run = time.time(), 0.0, 0
     model.train()
     while step < args.steps:
-        if args.pair:
+        if args.sets:
+            bi, state = set_batch(roles, args.batch // 4, set_gen)
+            bi, state = bi.to(dev), state.to(dev)
+        elif args.pair:
             bi = torch.multinomial(weights, args.batch, replacement=True)
         else:
             bi = torch.randint(0, len(images), (args.batch,), device=dev)
@@ -219,6 +267,8 @@ def main():
             y = y * (torch.rand(args.batch, 1, device=dev) >= args.p_drop_all)
         if args.design:
             y = step3_labels(ds.attrs[bi.cpu()]).to(dev)
+        if args.sets:
+            y = state
         x0 = torch.randn_like(x1)
         t = torch.rand(args.batch, device=dev)
         xt = (1 - t[:, None, None, None]) * x0 + t[:, None, None, None] * x1
@@ -244,11 +294,28 @@ def main():
             print(f"step {step:7d}  loss {rec['loss']:.4f}  gnorm {rec['gnorm']:.3f}  {el / 60:.1f} min", flush=True)
             running, n_run = 0.0, 0
         if args.sample_every and (step % args.sample_every == 0 or step == args.steps):
-            x = generate(model_velocity(ema, y_fixed), x0_fixed, n_steps=100)
+            if args.sets:  # rows of 16: states 0..3
+                x = torch.cat([generate(state_velocity(ema, s), x0_fixed[16 * s:16 * s + 16], n_steps=100)
+                               for s in range(4)])
+            else:
+                x = generate(model_velocity(ema, y_fixed), x0_fixed, n_steps=100)
             vutils.save_image((x + 1) / 2, out / "samples" / f"step{step:07d}.png", nrow=16)
-        if step % args.ckpt_every == 0 or step == args.steps:
+        validated = bool(args.sets) and step % args.val_every == 0
+        if validated:
+            losses = val_loss(ema, val_images, val_states, val_x0, val_t)
+            mean = float(np.mean(list(losses.values())))
+            valf.write(json.dumps({"step": step, **{f"loss_{k}": v for k, v in losses.items()}, "mean": mean}) + "\n")
+            valf.flush()
+            print(f"step {step:7d}  val {mean:.4f}  per state {losses}", flush=True)
+            if mean < best_val:
+                best_val, best_step = mean, step
+                torch.save({"ema": ema.state_dict(), "step": step, "args": vars(args)}, out / "best.pt.tmp")
+                (out / "best.pt.tmp").replace(out / "best.pt")
+        # ckpt follows every validation so best_val in ckpt.pt never lags the best.pt on disk
+        if step % args.ckpt_every == 0 or step == args.steps or validated:
             torch.save({"model": model.state_dict(), "ema": ema.state_dict(), "opt": opt.state_dict(),
-                        "step": step, "args": vars(args)}, out / "ckpt.pt.tmp")
+                        "step": step, "args": vars(args),
+                        **({"best_val": best_val, "best_step": best_step} if args.sets else {})}, out / "ckpt.pt.tmp")
             (out / "ckpt.pt.tmp").replace(out / "ckpt.pt")
         if args.snapshot_every and step % args.snapshot_every == 0:
             torch.save({"ema": ema.state_dict(), "step": step, "args": vars(args)}, out / f"ema_step{step:07d}.pt")

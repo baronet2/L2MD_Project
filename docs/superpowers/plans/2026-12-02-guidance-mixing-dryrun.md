@@ -72,7 +72,7 @@ Job 25532734 (`slurm/jobs/mix_steps_check.sh`, 11:16 on one GPU, about 0.19 GPU-
 | mix0.5 | 4 | 0.01187 | 0.00841 | 0.00119 | 0.984 | 0.982 | no | yes | no |
 | mix0.5 | 8 | 0.02678 | 0.02158 | 0.00177 | 0.992 | 0.990 | no | yes | no |
 
-**Verdict: FAIL.** The KID criterion fails in 7 of 9 cells (2 of 9 cells pass); the hit-rate criterion passes in all 9. In every cell KID is higher at 50 steps, by 0.0033 to 0.0059, while the hit rate changes by at most 0.010. The pre-specified rule was not changed. The `--n_steps` default stays at 50 pending the user's decision.
+**Verdict: FAIL.** The KID criterion fails in 7 of 9 cells (2 of 9 cells pass); the hit-rate criterion passes in all 9. In every cell KID is higher at 50 steps, by 0.0033 to 0.0059, while the hit rate changes by at most 0.010. The pre-specified rule was not changed. The `--n_steps` default was reverted to 100 with a compiled sampler; see the Compile timing section.
 
 ## GPU-hour extrapolation, first basis (6 w, 2,000 samples, 100 eager steps; RTX PRO 6000 numbers)
 
@@ -83,7 +83,7 @@ Only the 40 replicate models are sampled; the 2 reference models are trained and
 - Evaluation: passes per sample per step = product 3 + joint 2 + four mixes x 4 + two theory methods x 4 = 29. 29 x 6 w x (500 + 1500) samples x 100 steps = 34.8M sample-pass-steps per model x 0.648 ms = 22,550 s = 6.26 h per model. 40 x 6.26 = **250.6 GPU-h**. The 0.3 s per cell for Inception and KID at n = 200 is the intercept of the cell-time fit (25.6 s at 2 passes against 12.65 s per pass); KID at n = 1,500 with bootstraps was not measured.
 - Task 11: 27 s for 2 conditions, scaled by 9/2, about **0.1 GPU-h** (the full-size KID bootstraps in eval are not measured).
 - **Total: about 286 GPU-h.** With w in {1, 2, 4} only: 29 x 3 x 2000 x 100 = 17.4M sample-pass-steps = 3.13 h per model, 40 x 3.13 = 125.2 GPU-h, total about 161 GPU-h.
-- Only the RTX PRO 6000 was timed; l40s, h100, h200 and b200 are unmeasured. Training peaked at 32,303 MiB of `nvidia-smi` memory.used, which includes allocator cache and is not the required minimum.
+- The RTX PRO 6000 was timed for everything above; the B200 was timed for sampling only (the compile jobs). H200, H100 and L40S are untimed. Training peaked at 32,303 MiB of `nvidia-smi` memory.used, which includes allocator cache and is not the required minimum.
 
 ## Compile timing
 

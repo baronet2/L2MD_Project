@@ -52,11 +52,12 @@ def test_kid_full_unequal_sizes_matches_double_loop():
 
 
 def test_theory_lambdas_reads_the_given_moments_dir(tmp_path):
-    moments = {"lambda_star_loo": [0.3, 2.0], "lambda_star_t": [0.5] * 20}
+    moments = {"lambda_star_loo": [0.3, 2.0], "lambda_star_t": [0.9] * 20,
+               "lambda_star_t_loo": [[0.4] * 20, [0.5] * 20]}
     (tmp_path / "center.json").write_text(json.dumps(moments))
     const, sched = theory_lambdas("center", 2, tmp_path)
     assert const == 1.5  # clipped to LAMBDA_MAX
-    assert sched(0.5) == 0.5
+    assert sched(0.5) == 0.5  # the schedule of model 2 leaves model 2 out
     assert theory_lambdas("m_low", 1, tmp_path) == (None, None)
 
 

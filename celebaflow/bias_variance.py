@@ -71,8 +71,9 @@ def _lambda(vJ, vP, c, b2):
 class MomentSums:
     """Per-t running sums of the raw estimators, for all replicates (subset -1) and for each leave-one-out subset.
 
-    f = m / 1387 is the blond-man overlap fraction of the condition (spec section 6). Leave-one-out subsets
-    keep R - 1 >= 2 replicates, so every estimator's R - 1 and R (R - 1) denominators stay positive."""
+    The raw estimators are primary: replicates are i.i.d. pool draws from this train set (spec section 6).
+    `sens=True` gives the blond-man-f overlap correction, an approximate sensitivity version.
+    Leave-one-out subsets keep R - 1 >= 2 replicates, so every estimator's R - 1 and R (R - 1) divisors are positive."""
 
     def __init__(self, R, n_t, f):
         if R < 3:
@@ -88,13 +89,13 @@ class MomentSums:
             for k, v in estimates(J[keep], P[keep]).items():
                 acc[k][t_index] += v
 
-    def terms(self, subset=-1, raw=False):
-        """Per-t arrays of var_J, var_P, cov, b2: overlap-corrected unless raw."""
+    def terms(self, subset=-1, sens=False):
+        """Per-t arrays of var_J, var_P, cov, b2 (raw unless sens)."""
         acc = self.sums[subset]
-        return {k: acc[k] for k in TERMS} if raw else correct_overlap(acc, self.f)
+        return correct_overlap(acc, self.f) if sens else {k: acc[k] for k in TERMS}
 
-    def lambda_star(self, subset=-1, per_t=False, raw=False):
-        t = self.terms(subset, raw)
+    def lambda_star(self, subset=-1, per_t=False, sens=False):
+        t = self.terms(subset, sens)
         if per_t:
             return _lambda(*(t[k] for k in TERMS))
         return float(_lambda(*(t[k].sum() for k in TERMS)))
@@ -105,6 +106,8 @@ class MomentSums:
             out.append("zero_denominator")
         if self.terms()["b2"].sum() < 0:
             out.append("b2_clipped")
+        if self.f > 0.5:
+            out.append("high_overlap")
         return out
 
     def t_share(self):
@@ -131,8 +134,9 @@ def jackknife_se(values):
 def jdiag(jbar_a, jbar_c, var_a, R_a, var_c, R_c):
     """|J_a - J_c|^2 summed over points, minus the variance of the two replicate means.
 
-    jbar_* are replicate-mean fields [20, N, ...], var_* the overlap-corrected var_J sums, so the
-    statistic is near 0 when J's mean does not differ between the conditions (spec section 6)."""
+    jbar_* are replicate-mean fields [20, N, ...], var_* the raw var_J sums, which are unbiased for the
+    finite-population target, so the statistic is near 0 when J's mean does not differ between the conditions
+    (spec section 6)."""
     diff = sum(float(((jbar_a[ti].astype(np.float64) - jbar_c[ti]) ** 2).sum()) for ti in range(len(jbar_a)))
     return diff - (var_a / R_a + var_c / R_c)
 
@@ -193,39 +197,43 @@ def run_condition(name, paths, f, images, x0, j_ref, dev, out_dir):
     del models
     torch.cuda.empty_cache()
 
-    raw = sums.terms(raw=True)
-    corrected = sums.terms()
+    primary = sums.terms()
+    sens = sums.terms(sens=True)
     loo = [sums.lambda_star(r) for r in range(R)]
-    loo_raw = [sums.lambda_star(r, raw=True) for r in range(R)]
-    b2_corrected = float(corrected["b2"].sum())
+    loo_sens = [sums.lambda_star(r, sens=True) for r in range(R)]
+    b2, b2_sens = float(primary["b2"].sum()), float(sens["b2"].sum())
     result = {
         "condition": name, "R": R, "f": f,
-        "lambda_star": sums.lambda_star(), "lambda_star_raw": sums.lambda_star(raw=True),
-        "lambda_star_loo": loo, "lambda_star_loo_raw": loo_raw,
+        "lambda_star": sums.lambda_star(),
+        "lambda_star_loo": loo,
         "lambda_star_t": sums.lambda_star(per_t=True).tolist(),
-        "lambda_star_t_raw": sums.lambda_star(per_t=True, raw=True).tolist(),
+        "lambda_star_t_loo": [sums.lambda_star(r, per_t=True).tolist() for r in range(R)],
         "t_share": sums.t_share().tolist(),
-        "se_jack": jackknife_se(loo), "se_jack_raw": jackknife_se(loo_raw),
-        "var_J_sum": float(corrected["var_J"].sum()), "var_P_sum": float(corrected["var_P"].sum()),
-        "cov_sum": float(corrected["cov"].sum()),
-        "b2_corrected": b2_corrected, "b2_clipped": max(b2_corrected, 0.0),
-        "var_J_raw": float(raw["var_J"].sum()), "var_P_raw": float(raw["var_P"].sum()),
-        "cov_raw": float(raw["cov"].sum()), "b2_raw": float(raw["b2"].sum()),
-        "var_D_raw": float(sums.sums[-1]["var_D"].sum()),
+        "se_jack": jackknife_se(loo),
+        "var_J_sum": float(primary["var_J"].sum()), "var_P_sum": float(primary["var_P"].sum()),
+        "cov_sum": float(primary["cov"].sum()), "b2_sum": b2, "b2_clipped": max(b2, 0.0),
+        "var_D_sum": float(sums.sums[-1]["var_D"].sum()),
+        "lambda_star_sens": sums.lambda_star(sens=True),
+        "lambda_star_loo_sens": loo_sens,
+        "lambda_star_t_sens": sums.lambda_star(per_t=True, sens=True).tolist(),
+        "se_jack_sens": jackknife_se(loo_sens),
+        "var_J_sens": float(sens["var_J"].sum()), "var_P_sens": float(sens["var_P"].sum()),
+        "cov_sens": float(sens["cov"].sum()), "b2_sens": b2_sens, "b2_sens_clipped": max(b2_sens, 0.0),
         "lambda_field": fl_num / fl_den if j_ref is not None else None,
         "flags": sums.flags(),
         "noise_seed": NOISE_SEED, "torch": torch.__version__, "numpy": np.__version__,
     }
     with open(os.path.join(out_dir, f"{name}.json"), "w") as fh:
         json.dump(result, fh, indent=1)
-    np.save(os.path.join(out_dir, f"jbar_{name}.npy"), jbar.astype(np.float16))
+    np.save(os.path.join(out_dir, f"jbar_{name}.npy"), jbar)
 
 
 def jdiag_vs_center(out_dir, results):
     """{condition: jdiag against center}, NaN where the center or the condition's jbar file is missing.
 
     The m conditions test whether J's mean moves with m; the n, A_scarce and B_scarce conditions all have
-    m = 500, so their J mean should equal center's."""
+    m = 500, so their J mean is expected to equal center's, except that J = v(AB) - v(null) and the null
+    composition changes with n, so a nonzero value there is not by itself evidence that J is biased."""
     def jbar(name):
         return np.load(os.path.join(out_dir, f"jbar_{name}.npy"), mmap_mode="r")
 
@@ -248,9 +256,9 @@ def write_summary(out_dir):
         results[r["condition"]] = r
     for name, v in jdiag_vs_center(out_dir, results).items():
         results[name]["jdiag_vs_center"] = v
-    cols = ["condition", "R", "f", "lambda_star", "lambda_star_raw", "se_jack", "se_jack_raw", "lambda_field",
-            "var_J_sum", "var_J_raw", "var_P_sum", "var_P_raw", "cov_sum", "cov_raw",
-            "b2_corrected", "b2_clipped", "b2_raw", "var_D_raw", "jdiag_vs_center", "flags"]
+    cols = ["condition", "R", "f", "lambda_star", "se_jack", "lambda_field", "var_J_sum", "var_P_sum", "cov_sum",
+            "b2_sum", "b2_clipped", "var_D_sum", "jdiag_vs_center",
+            "lambda_star_sens", "se_jack_sens", "var_J_sens", "var_P_sens", "cov_sens", "b2_sens", "flags"]
     order = sorted(results, key=lambda n: CONDITIONS.index(n) if n in CONDITIONS else len(CONDITIONS))
     with open(os.path.join(out_dir, "summary.csv"), "w", newline="") as fh:
         w = csv.DictWriter(fh, cols)

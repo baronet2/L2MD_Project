@@ -104,7 +104,7 @@ def overlapping_replicates(noise, gen):
     return J, P
 
 
-def test_overlap_correction_removes_the_bias_of_b2():
+def test_sens_overlap_correction_removes_the_bias_of_b2_for_the_superpopulation_target():
     gen = torch.Generator().manual_seed(5)
     truth = dict(var_J=DIM * SIG_J ** 2 / M_SUB, var_P=DIM * SIG_P ** 2 / M_SUB,
                  cov=DIM * RHO * SIG_J * SIG_P / M_SUB, b2=DIM * BIAS ** 2)
@@ -114,8 +114,8 @@ def test_overlap_correction_removes_the_bias_of_b2():
         sums = MomentSums(R_OV, n_t=1, f=F_OV)
         sums.add(*overlapping_replicates(image_noise(gen), gen), 0)
         for k in truth:
-            raw[k].append(sums.terms(raw=True)[k][0])
-            corrected[k].append(sums.terms()[k][0])
+            raw[k].append(sums.terms()[k][0])
+            corrected[k].append(sums.terms(sens=True)[k][0])
     for k in truth:
         c, r = np.array(corrected[k]), np.array(raw[k])
         se = c.std(ddof=1) / np.sqrt(n_rep)
@@ -126,7 +126,7 @@ def test_overlap_correction_removes_the_bias_of_b2():
     assert np.mean(raw["b2"]) - truth["b2"] > 3 * b2_se
 
 
-def test_correct_overlap_formulas():
+def test_correct_overlap_formulas_sens():
     raw = dict(var_J=2.0, var_P=4.0, cov=1.0, b2=3.0, var_D=1.5)
     got = correct_overlap(raw, 0.5)
     assert got == dict(var_J=4.0, var_P=8.0, cov=2.0, b2=3.0 - 0.5 * 1.5 / 0.5)
@@ -144,11 +144,35 @@ def test_leave_one_out_with_three_replicates_is_finite():
         MomentSums(3, n_t=1, f=1.0)
 
 
-def test_jdiag_with_conditions_drawing_subsets_of_the_same_images():
-    # Both conditions have the same J mean and subset size, and subsets of the same N images, as the
-    # real conditions do with the blond men. The statistic is then not exactly 0: the replicate-mean
-    # difference carries only the private part sigma^2 (1/m - 1/N) / R per coordinate, while the
-    # corrected variance subtracts sigma^2 / (m R), leaving -DIM sigma^2 * 2 / (N R) in expectation.
+def test_raw_moments_are_unbiased_for_the_finite_population_target():
+    # The pool's per-image values are fixed; only the subsets vary. The target is the procedure on these N images.
+    gen = torch.Generator().manual_seed(8)
+    noise_J, noise_P = image_noise(gen)
+    d = (noise_P + BIAS) - noise_J
+
+    def pop_cov(a, b):
+        """Per-subset-mean covariance of two per-image fields, with the finite-population correction."""
+        return float(((a - a.mean(0)) * (b - b.mean(0))).sum()) / (N_IMG - 1) * (1 / M_SUB - 1 / N_IMG)
+
+    truth = dict(var_J=pop_cov(noise_J, noise_J), var_P=pop_cov(noise_P, noise_P), cov=pop_cov(noise_J, noise_P),
+                 b2=float((d.mean(0) ** 2).sum()))
+    n_rep = 20000
+    got = {k: [] for k in truth}
+    for _ in range(n_rep):
+        sums = MomentSums(R_OV, n_t=1, f=F_OV)
+        sums.add(*overlapping_replicates((noise_J, noise_P), gen), 0)
+        for k in truth:
+            got[k].append(sums.terms()[k][0])
+    for k, vals in got.items():
+        vals = np.array(vals)
+        se = vals.std(ddof=1) / np.sqrt(n_rep)
+        print(f"raw {k}: true {truth[k]:.5f} mean {vals.mean():.5f} se {se:.5f}")
+        assert abs(vals.mean() - truth[k]) < 3 * se, k
+
+
+def test_jdiag_is_zero_in_expectation_for_conditions_drawing_subsets_of_the_same_images():
+    # Same J mean and subset size, subsets of the same N images: the raw variance is exactly the variance
+    # of the replicate-mean difference, so the statistic averages to 0.
     gen = torch.Generator().manual_seed(7)
     stats = []
     for _ in range(4000):
@@ -162,10 +186,18 @@ def test_jdiag_with_conditions_drawing_subsets_of_the_same_images():
             var.append(sums.terms()["var_J"][0])
         stats.append(jdiag(jbar[0], jbar[1], var[0], R_OV, var[1], R_OV))
     stats = np.array(stats)
-    expected = -2 * DIM * SIG_J ** 2 / (N_IMG * R_OV)
     se = stats.std(ddof=1) / np.sqrt(len(stats))
-    print(f"jdiag mean {stats.mean():.5f} expected {expected:.5f} se {se:.5f}")
-    assert abs(stats.mean() - expected) < 3 * se
+    print(f"jdiag mean {stats.mean():.5f} se {se:.5f}")
+    assert abs(stats.mean()) < 3 * se
+
+
+def test_flags_mark_high_overlap_only_above_half():
+    gen = torch.Generator().manual_seed(9)
+    J, P, _ = synthetic(gen, 30)
+    for f, expected in ((0.36, False), (0.72, True)):
+        sums = MomentSums(3, n_t=1, f=f)
+        sums.add(J[:3], P[:3], 0)
+        assert ("high_overlap" in sums.flags()) == expected
 
 
 def test_conditions_in_reads_last_pt_and_skips_refs(tmp_path):

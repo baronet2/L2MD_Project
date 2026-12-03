@@ -43,7 +43,7 @@ def parse_model_name(name):
 
 
 def theory_lambdas(condition, rep, moments_dir=MIX / "moments"):
-    """(lam for theory_const, lam(t) for theory_sched), from the overlap-corrected moments; None where missing or NaN."""
+    """(lam for theory_const, lam(t) for theory_sched), from the raw leave-one-out moments; None where missing or NaN."""
     path = Path(moments_dir) / f"{condition}.json"
     if not path.exists():
         print(f"no moments file {path}: skipping theory methods", flush=True)
@@ -55,13 +55,13 @@ def theory_lambdas(condition, rep, moments_dir=MIX / "moments"):
         const = float(np.clip(loo, 0, LAMBDA_MAX))
     else:
         print(f"lambda_star_loo is NaN for {condition} rep {rep}: skipping theory_const", flush=True)
-    # No leave-one-out per-t values are stored, so the schedule is the condition-level one for every rep.
-    per_t = np.array(m["lambda_star_t"])
+    # lambda*(t) from the other replicates, like theory_const.
+    per_t = np.array(m["lambda_star_t_loo"][rep - 1])
     sched = None
     if np.isfinite(per_t).all():
         sched = schedule_from_grid(TS, np.clip(per_t, 0, LAMBDA_MAX))
     else:
-        print(f"lambda_star_t has NaN for {condition}: skipping theory_sched", flush=True)
+        print(f"lambda_star_t_loo has NaN for {condition} rep {rep}: skipping theory_sched", flush=True)
     return const, sched
 
 

@@ -80,6 +80,12 @@ def load_judge(name):
         return load_prior_rule(folder)
     if kind == "fourway":
         return load_fourway(folder)
+    if kind == "clip_probe":
+        W, b = load_probe(folder)
+        return load_clip_judge(lambda f: probe_probs(f, W, b))
+    if kind == "clip_zeroshot":
+        text_feats = torch.load(folder / "text_feats.pt").numpy()
+        return load_clip_judge(lambda f: zero_shot(f, text_feats))
     raise NotImplementedError(f"judge kind {kind!r} is not implemented yet")
 
 
@@ -159,6 +165,116 @@ def load_fourway(folder):
     return Judge(lambda imgs_uint8: fourway_probs(net, torch.as_tensor(imgs_uint8), device))
 
 
+CLIP_WEIGHTS = "/scratch/sl11412/.cache/clip/vitb16_laion2b.bin"  # laion2b_s34b_b88k, downloaded on the login node
+PROMPTS = ["a photo of a woman who does not have blond hair", "a photo of a woman with blond hair",
+           "a photo of a man who does not have blond hair", "a photo of a man with blond hair"]
+PROBE_C_GRID = [1e-4, 1e-3, 1e-2, 1e-1, 1]
+
+
+def load_clip(device):
+    import open_clip  # imported here so the tests run without the package
+    model, _, preprocess = open_clip.create_model_and_transforms("ViT-B-16", pretrained=CLIP_WEIGHTS)
+    return model.to(device).eval(), preprocess
+
+
+@torch.no_grad()
+def clip_features(images_uint8, model, preprocess, batch=500):
+    """(N, D) L2-normalized image features. images_uint8: (N, 3, 64, 64); preprocess upsamples to 224 (bicubic)."""
+    from PIL import Image
+    device = next(model.parameters()).device
+    out = []
+    for i in range(0, len(images_uint8), batch):
+        hwc = np.asarray(images_uint8[i:i + batch]).transpose(0, 2, 3, 1)
+        x = torch.stack([preprocess(Image.fromarray(im)) for im in hwc]).to(device)
+        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+            f = model.encode_image(x)
+        out.append(F.normalize(f.float(), dim=1).cpu())
+    return torch.cat(out).numpy()
+
+
+def probe_probs(f, W, b):
+    return F.softmax(torch.as_tensor(f @ W + b), 1).numpy()
+
+
+def fit_probe(f_train, cells_train, f_val, cells_val, max_iter=200):
+    """Multinomial logistic regression with class-balanced loss weights. The penalty is ||W||^2 / (2 C N), as in
+    scikit-learn, with C picked from PROBE_C_GRID by val balanced_acc. Returns numpy (W, b, C)."""
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    x = torch.as_tensor(f_train, dtype=torch.float32, device=device)
+    y = torch.as_tensor(cells_train, device=device)
+    class_weight = len(y) / (4 * torch.bincount(y, minlength=4).float())
+    best_acc, best = -1.0, None
+    for C in PROBE_C_GRID:
+        W = torch.zeros(x.shape[1], 4, device=device, requires_grad=True)
+        b = torch.zeros(4, device=device, requires_grad=True)
+        opt = torch.optim.LBFGS([W, b], max_iter=max_iter, line_search_fn="strong_wolfe")
+
+        def closure():
+            opt.zero_grad()
+            loss = F.cross_entropy(x @ W + b, y, weight=class_weight) + W.pow(2).sum() / (2 * C * len(y))
+            loss.backward()
+            return loss
+
+        opt.step(closure)
+        W_np, b_np = W.detach().cpu().numpy(), b.detach().cpu().numpy()
+        acc = cell_metrics(probe_probs(f_val, W_np, b_np).argmax(1), cells_val)["balanced_acc"]
+        if acc > best_acc:
+            best_acc, best = acc, (W_np, b_np, C)
+    return best
+
+
+def load_probe(folder):
+    d = torch.load(folder / "probe.pt", weights_only=False)
+    return d["W"], d["b"]
+
+
+def zero_shot(f, text_feats):
+    """Cell probabilities from image-text similarity; 100 is CLIP's learned logit scale."""
+    return F.softmax(torch.as_tensor(100.0 * f @ text_feats.T), 1).numpy()
+
+
+def load_clip_judge(probs_from_features):
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model, preprocess = load_clip(device)
+    return Judge(lambda imgs_uint8: probs_from_features(clip_features(imgs_uint8, model, preprocess)))
+
+
+def run_clip():
+    import open_clip
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model, preprocess = load_clip(device)
+    feats, cells = {}, {}
+    cache = JUDGES / "clip_feats"
+    cache.mkdir(parents=True, exist_ok=True)
+    for split in ["train", "val", "test"]:
+        images, cells[split] = load_split(split)
+        path = cache / f"{split}.npy"
+        if not path.exists():
+            np.save(path, clip_features(images, model, preprocess).astype(np.float16))
+        feats[split] = np.load(path).astype(np.float32)
+        print(split, feats[split].shape, flush=True)
+
+    W, b, C = fit_probe(feats["train"], cells["train"], feats["val"], cells["val"])
+    metrics = {**cell_metrics(probe_probs(feats["val"], W, b).argmax(1), cells["val"]), "C": C}
+    folder = JUDGES / "clip_probe"
+    folder.mkdir(parents=True, exist_ok=True)
+    torch.save({"W": W, "b": b}, folder / "probe.pt")
+    (folder / "val_metrics.json").write_text(json.dumps(metrics, indent=1))
+    (folder / "kind.txt").write_text("clip_probe\n")
+    print("clip_probe val", json.dumps(metrics), flush=True)
+
+    with torch.no_grad():
+        tokens = open_clip.get_tokenizer("ViT-B-16")(PROMPTS).to(device)
+        text_feats = F.normalize(model.encode_text(tokens).float(), dim=1).cpu()
+    metrics = cell_metrics(zero_shot(feats["val"], text_feats.numpy()).argmax(1), cells["val"])
+    folder = JUDGES / "clip_zeroshot"
+    folder.mkdir(parents=True, exist_ok=True)
+    torch.save(text_feats, folder / "text_feats.pt")
+    (folder / "val_metrics.json").write_text(json.dumps(metrics, indent=1))
+    (folder / "kind.txt").write_text("clip_zeroshot\n")
+    print("clip_zeroshot val", json.dumps(metrics), flush=True)
+
+
 def load_split(split, path="data/celeba/celeba64.npz"):
     d = np.load(path)
     rows = np.nonzero(d["split"] == SPLITS[split])[0]
@@ -168,9 +284,12 @@ def load_split(split, path="data/celeba/celeba64.npz"):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("command", choices=["fourway"])
+    p.add_argument("command", choices=["fourway", "clip"])
     p.add_argument("--steps", type=int, default=20000)
     args = p.parse_args()
+    if args.command == "clip":
+        run_clip()
+        return
     images_train, cells_train = load_split("train")
     images_val, cells_val = load_split("val")
     best = train_fourway(images_train, cells_train, images_val, cells_val, JUDGES / "fourway", steps=args.steps)

@@ -64,3 +64,25 @@ def test_train_fourway_learns_separable_toy(tmp_path, monkeypatch):
     probs = judge.load_judge(tmp_path.name)(x_va)
     assert probs.shape == (40, 4) and np.allclose(probs.sum(1), 1, atol=1e-4)
     assert (probs.argmax(1) == c_va).mean() > 0.9
+
+
+def _clusters(seed, n_per=100, d=16):
+    rng = np.random.default_rng(seed)
+    means = 3 * np.eye(d)[:4]
+    cells = np.repeat(np.arange(4), n_per)
+    return means[cells] + rng.normal(0, 0.5, (4 * n_per, d)), cells, means
+
+
+def test_fit_probe_separable():
+    from celebaflow.judge import fit_probe, probe_probs
+    f_tr, c_tr, _ = _clusters(seed=0)
+    f_va, c_va, _ = _clusters(seed=1)
+    W, b, C = fit_probe(f_tr, c_tr, f_va, c_va)
+    assert cell_metrics(probe_probs(f_va, W, b).argmax(1), c_va)["balanced_acc"] > 0.95
+
+
+def test_zero_shot_argmax():
+    from celebaflow.judge import zero_shot
+    f, cells, means = _clusters(seed=0)
+    probs = zero_shot(f, means / np.linalg.norm(means, axis=1, keepdims=True))
+    assert (probs.argmax(1) == cells).all() and np.allclose(probs.sum(1), 1, atol=1e-5)

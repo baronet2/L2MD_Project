@@ -1,4 +1,5 @@
 """Guidance mixing: velocity of a model in one of the four Blond x Male states (cell = 1*A + 2*B)."""
+import numpy as np
 import torch
 
 PAIR_LABELS = [[0., 0.], [1., 0.], [0., 1.], [1., 1.]]
@@ -19,3 +20,43 @@ def state_velocity(model, state):
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
             return model(x, tt, y).float()
     return v
+
+
+def terms(model, x, t):
+    """Return (v0, J, P): the unguided velocity, joint guidance and product-of-marginals guidance.
+
+    J = v(AB) - v(∅) and P = (v(A) - v(∅)) + (v(B) - v(∅)); each step costs four network passes."""
+    v0 = state_velocity(model, 0)(x, t)
+    v1 = state_velocity(model, 1)(x, t)
+    v2 = state_velocity(model, 2)(x, t)
+    v3 = state_velocity(model, 3)(x, t)
+    return v0, v3 - v0, (v1 - v0) + (v2 - v0)
+
+
+def mix_velocity(model, w, lam):
+    """v(x, t) = v0 + w * (lam(t) * J + (1 - lam(t)) * P). `lam` is a float or a function of float t."""
+    def v(x, t):
+        v0, J, P = terms(model, x, t)
+        l = lam(float(t)) if callable(lam) else lam
+        return v0 + w * (l * J + (1 - l) * P)
+    return v
+
+
+def schedule_from_grid(ts, lams):
+    """Piecewise-linear lam(t) through (ts, lams); held at the end values outside the grid."""
+    def lam(t):
+        return float(np.interp(t, ts, lams))
+    return lam
+
+
+# Guidance methods to compare. The float is the fixed lam; None marks a schedule defined elsewhere.
+METHODS: dict[str, float | None] = {
+    "product": 0.0,
+    "joint": 1.0,
+    "mix0.25": 0.25,
+    "mix0.5": 0.5,
+    "mix0.75": 0.75,
+    "mix1.5": 1.5,
+    "theory_const": None,
+    "theory_sched": None,
+}

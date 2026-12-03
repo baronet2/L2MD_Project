@@ -1,10 +1,12 @@
+import json
+
 import numpy as np
 import pytest
 import torch
 
 from celebaflow.fid import kid, kid_bootstrap_se, kid_full
 from celebaflow.guidance_mix import mix_velocity, terms
-from celebaflow.pair_mix_eval import done_cells, nn_ratio
+from celebaflow.pair_mix_eval import done_cells, nn_ratio, theory_lambdas
 from tests.test_guidance_mix import stub_model
 
 
@@ -47,6 +49,15 @@ def test_kid_full_unequal_sizes_matches_double_loop():
     yy = sum(k(y[i], y[j]) for i in range(m) for j in range(m) if i != j) / (m * (m - 1))
     xy = sum(k(x[i], y[j]) for i in range(n) for j in range(m)) / (n * m)
     assert np.isclose(kid_full(x, y), xx + yy - 2 * xy)
+
+
+def test_theory_lambdas_reads_the_given_moments_dir(tmp_path):
+    moments = {"lambda_star_loo": [0.3, 2.0], "lambda_star_t": [0.5] * 20}
+    (tmp_path / "center.json").write_text(json.dumps(moments))
+    const, sched = theory_lambdas("center", 2, tmp_path)
+    assert const == 1.5  # clipped to LAMBDA_MAX
+    assert sched(0.5) == 0.5
+    assert theory_lambdas("m_low", 1, tmp_path) == (None, None)
 
 
 def test_done_cells_rejects_different_n(tmp_path):

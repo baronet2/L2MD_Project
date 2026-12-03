@@ -42,9 +42,9 @@ def parse_model_name(name):
     return condition, int(rep)
 
 
-def theory_lambdas(condition, rep):
+def theory_lambdas(condition, rep, moments_dir=MIX / "moments"):
     """(lam for theory_const, lam(t) for theory_sched); None where Task 9's moments are missing or NaN."""
-    path = MIX / "moments" / f"{condition}.json"
+    path = Path(moments_dir) / f"{condition}.json"
     if not path.exists():
         print(f"no moments file {path}: skipping theory methods", flush=True)
         return None, None
@@ -100,6 +100,7 @@ def main():
     ap.add_argument("--n_tune", type=int, default=500)
     ap.add_argument("--n_test", type=int, default=1500)
     ap.add_argument("--out", help="output directory; default results/celeba/mix/eval/<model>")
+    ap.add_argument("--moments", default=MIX / "moments", help="directory with Task 9's <condition>.json")
     ap.add_argument("--judge", help="judge name; default is the one in results/celeba/judges/selected.txt")
     ap.add_argument("--data", default="data/celeba/celeba64.npz")
     args = ap.parse_args()
@@ -121,7 +122,7 @@ def main():
     model, _ = load_ema(args.ckpt or MIX / "models" / args.model / "best.pt")
     judge = load_judge(args.judge or Path("results/celeba/judges/selected.txt").read_text().strip())
     inc = Inception(dev)
-    theory_const, theory_sched = theory_lambdas(condition, rep)
+    theory_const, theory_sched = theory_lambdas(condition, rep, args.moments)
 
     images = np.load(args.data)["images"]  # (N, 64, 64, 3) uint8
 

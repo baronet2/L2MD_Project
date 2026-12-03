@@ -453,3 +453,79 @@ def test_select_judge_requires_both_thresholds():
   Every number is copied from `tests.json` or a printed table. Use log p(...) wording, never "nats".
 - [ ] **Step 2: Review.** Dispatch the `analysis-reviewer` on the results and the `code-reviewer` on the branch diff since 2c20641. Triage their findings, then fix or record each one.
 - [ ] **Step 3: Commit,** then offer the user the reviewing-work skill.
+
+---
+
+## Revision 10 tasks (2026-12-03): composed pools and per-draw labels
+
+Spec section 5 (revision 10) replaces the fixed role sets. Tasks 15–18 replace the parts of Tasks 6, 7, 9, 11 and 13 that depend on them. Everything else (judge, guidance_mix, KID, compiled 100-step sampler, w ∈ {1, 2, 4, 8}, n_tune 500, n_test 1,000) stands. The old sets in `results/celeba/mix/sets/` are moved to `results/celeba/mix/sets_rev9/` before Task 15 writes new ones.
+
+### Task 15: pools and per-draw training
+
+**Files:** `celebaflow/count_sets.py`, `celebaflow/train_flow.py`, `slurm/jobs/mix_sets.sh`, `slurm/jobs/mix_train.sh`, tests in `tests/test_count_sets.py` and `tests/test_train_flow.py`.
+
+**Interfaces produced:**
+- `count_sets.CONDITIONS`: dict, condition → (m, n_A, n_B), the 7 rows of spec section 5. `N_NEITHER = 60000`.
+- Pool npz `results/celeba/mix/sets/<condition>_r<rep>.npz`. Keys:
+  - `ab`, `a_only`, `b_only`, `neither`: train-split image indices;
+  - `condition`, `rep`, `m`, `n_A`, `n_B`, `n_neither`.
+  Each cell is drawn without replacement within the replicate, with `np.random.default_rng(1000 * position + rep)`. Different replicates may overlap.
+- Reference pools: `ref_r1`, `ref_r2`. Each has all 1,387 blond men, center n_A and n_B, and 60,000 neither images. Seeds 2001 and 2002.
+- `results/celeba/mix/sets/tasks.txt`: 23 lines, the 21 replicates in CONDITIONS order then ref_r1 and ref_r2. `summary.csv`: one row per pool, with counts and the expected per-batch state shares and views per image from the formulas below.
+- `train_flow.CELL_WEIGHT = {ab: 3, a_only: 1, b_only: 1, neither: 0.1}`.
+- `train_flow.STATE_PROBS`: per cell, the probabilities of states (∅, A, B, AB):
+  - ab (0.1, 0.3, 0.3, 0.3);
+  - a_only (0.1, 0.9, 0, 0);
+  - b_only (0.1, 0, 0.9, 0);
+  - neither (1, 0, 0, 0).
+- `train_flow --pool <npz>`: each step draws 256 indices with replacement, weighted by CELL_WEIGHT, then draws one state per draw from STATE_PROBS. At the end it saves the EMA weights plus args to `<out>/last.pt`. Per-state validation loss (the existing validation set and code) is logged every `--val_every` steps and chooses nothing.
+
+**Tests:**
+- Pool counts and cells are correct, and there are no duplicates within a pool.
+- Two replicates of one condition differ.
+- The expected shares in summary.csv match the spec section 5 table within 0.1 percentage points and 1 view: center AB 4.2 per batch, 559 views per blond man; n_low 878.
+- Over 200k sampler draws from a center pool, the empirical cell shares and P(state | cell) match the targets within 3 standard errors.
+- A 30-step `--pool` run writes `last.pt`, and it loads with `load_ema` as a 4-state model.
+
+**Job script:** `mix_train.sh` runs `--pool results/celeba/mix/sets/$NAME.npz --steps 20000 --lr 1e-4 --warmup 2000 --ema 0.99 --val_every 1000 --compile --seed $SLURM_ARRAY_TASK_ID`, with array 1-23 and `--time=03:00:00`.
+
+### Task 16: moments with the overlap correction
+
+**Files:** `celebaflow/bias_variance.py`, `slurm/jobs/mix_moments.sh`, `tests/test_bias_variance.py`.
+
+- Models are read from `models/<name>/last.pt`. There are 7 conditions with R = 3.
+- Overlap correction from spec section 6, with f = m / 1387 read from the pool npz:
+  - σ² /(1 − f) for σ_J², σ_P² and c;
+  - b² = b̂²_raw − f·σ̂_D²/(1 − f).
+- `summary.csv` reports raw and corrected terms, `lambda_star` and `lambda_star_raw`, the leave-one-out values of both, and the jackknife SE.
+- The theory methods in `pair_mix_eval` use the corrected leave-one-out λ̂*.
+
+**Test:** a synthetic "mean of per-image noise" model with overlapping subsets (N = 100, m = 50, R = 3, many repetitions). The corrected b² averages to the true b² within 3 SE, while the raw b̂² is biased upward.
+
+### Task 17: evaluation and main-result figures
+
+**Files:** `celebaflow/pair_mix_eval.py`, `celebaflow/mix_plots.py`, `slurm/jobs/mix_sample.sh`, tests.
+
+`pair_mix_eval`:
+- The default checkpoint is `last.pt`.
+- Memorization uses the pool's `ab` images.
+- `mix_sample.sh` passes `--save_samples 8 --compile` and uses array 1-21.
+
+`mix_plots`:
+- `CONDITIONS` is the 7 names.
+- The secondary tests are the m axis, the n axis and prediction 3. Prediction 3 passes if k = 6 of 7 conditions pass, with p = min(1, 2·p_(6)).
+- Main-result outputs (spec section 8):
+  - `kid_hit_grid.csv`: condition × w × λ, with mean and replicate SD of test KID, mean bootstrap SE, mean and replicate SD of hit rate;
+  - `kid_vs_lambda_<condition>.png` and `hit_vs_lambda_<condition>.png`: one line per w, error bars = replicate SD;
+  - `samples_<model>.png`: rows λ ∈ {0, 0.25, 0.5, 0.75, 1, 1.5}, columns w ∈ {1, 2, 4, 8}, each cell a 2 × 4 tile of the same 8 test starting points.
+
+  Figures are publication quality, with no title slop.
+
+### Task 18: run (replaces Task 13)
+
+1. Move the old sets aside and build the pools (CPU job). Print summary.csv.
+2. Train with array 1-23. Watch for Traceback, out of memory, CUDA error or nan. Resubmit only on TIMEOUT, NODE_FAIL or PREEMPTED.
+3. Run the moments and print summary.csv.
+4. Sample with array 1-21.
+5. Run mix_plots and print `kid_hit_grid.csv` and `tests.json`.
+6. Commit `figures/celeba/mix/` and the summaries with the message `mix: results`. Record GPU-hours in `gpu_hours.csv`.

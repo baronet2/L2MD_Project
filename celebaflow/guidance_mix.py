@@ -36,6 +36,14 @@ def terms(model, x, t):
 def mix_velocity(model, w, lam):
     """v(x, t) = v0 + w * (lam(t) * J + (1 - lam(t)) * P). `lam` is a float or a function of float t."""
     def v(x, t):
+        # Fixed lam of exactly 0 or 1 needs fewer network passes than the general four.
+        if not callable(lam) and lam == 0.0:
+            v0 = state_velocity(model, 0)(x, t)
+            P = (state_velocity(model, 1)(x, t) - v0) + (state_velocity(model, 2)(x, t) - v0)
+            return v0 + w * P
+        if not callable(lam) and lam == 1.0:
+            v0 = state_velocity(model, 0)(x, t)
+            return v0 + w * (state_velocity(model, 3)(x, t) - v0)
         v0, J, P = terms(model, x, t)
         l = lam(float(t)) if callable(lam) else lam
         return v0 + w * (l * J + (1 - l) * P)

@@ -74,6 +74,34 @@ def kid(f1, f2, n_sub=50, sub=1000, seed=0):
     return float(np.mean(vals))
 
 
+def poly_kernel(a, b):
+    return (a @ b.T / a.shape[1] + 1) ** 3
+
+
+def mmd2_from_kernels(kxx, kyy, kxy):
+    """Unbiased MMD^2: off-diagonal means of kxx and kyy minus 2 * mean(kxy)."""
+    n, m = len(kxx), len(kyy)
+    return (kxx.sum() - np.trace(kxx)) / (n * (n - 1)) + (kyy.sum() - np.trace(kyy)) / (m * (m - 1)) - 2 * kxy.mean()
+
+
+def kid_full(f_gen, f_ref):
+    """Unbiased MMD^2 (polynomial kernel) over all rows of both sets, which may differ in size."""
+    kxx, kyy, kxy = poly_kernel(f_gen, f_gen), poly_kernel(f_ref, f_ref), poly_kernel(f_gen, f_ref)
+    return float(mmd2_from_kernels(kxx, kyy, kxy))
+
+
+def kid_bootstrap_se(f_gen, f_ref, n_boot=200, seed=0):
+    """Standard deviation of kid_full over resamples of the reference rows (with replacement).
+    A duplicated reference row sits off the diagonal of kyy, which biases each resample slightly; fine for an SE."""
+    rng = np.random.default_rng(seed)
+    kxx, kyy, kxy = poly_kernel(f_gen, f_gen), poly_kernel(f_ref, f_ref), poly_kernel(f_gen, f_ref)
+    vals = []
+    for _ in range(n_boot):
+        idx = rng.integers(0, len(f_ref), len(f_ref))
+        vals.append(mmd2_from_kernels(kxx, kyy[np.ix_(idx, idx)], kxy[:, idx]))
+    return float(np.std(vals, ddof=1))
+
+
 def report(run, out):
     """Stage-1 sanity check: loss curve, FID over training, latest sample grid."""
     run, out = Path(run), Path(out)

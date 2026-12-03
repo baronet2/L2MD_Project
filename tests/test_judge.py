@@ -173,3 +173,13 @@ def test_run_select_draws_both_grids(monkeypatch, tmp_path):
     assert (tmp_path / "judges" / "selected.txt").read_text().strip() == "good"
     assert (tmp_path / "figs" / "judge_rejected_val_ab.png").exists()
     assert (tmp_path / "figs" / "judge_false_ab_val.png").exists()
+
+
+def test_select_judge_limits_are_inclusive():
+    assert select_judge({"a": _m(0.7, 0.80, [0.10, 0.10, 0.10])}) == "a"
+
+
+def test_select_judge_checks_every_non_ab_cell():
+    assert select_judge({"a": _m(0.9, 0.9, [0.11, 0.0, 0.0])}) is None
+    assert select_judge({"a": _m(0.9, 0.9, [0.0, 0.11, 0.0])}) is None
+    assert select_judge({"a": _m(0.9, 0.9, [0.0, 0.0, 0.11])}) is None

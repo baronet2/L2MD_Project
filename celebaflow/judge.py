@@ -357,7 +357,8 @@ def run_select(candidates=("prior_rule", "fourway", "clip_probe", "clip_zeroshot
     selected_file = JUDGES / "selected.txt"
     selected_file.unlink(missing_ok=True)
     if selected is None:
-        print("no candidate has AB recall and precision >= 0.80 on val; nothing selected", flush=True)
+        print("no candidate has val AB recall >= 0.80 and false_ab_rate <= 0.10 in each of cells 0, 1, 2; "
+              "nothing selected", flush=True)
         return
     selected_file.write_text(selected + "\n")
     print(f"selected: {selected}")

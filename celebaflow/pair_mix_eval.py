@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from celebaflow.bias_variance import TS
 from celebaflow.data import to_uint8
 from celebaflow.fid import Inception, kid_bootstrap_se, kid_full
 from celebaflow.guidance_mix import METHODS, mix_velocity, schedule_from_grid
@@ -56,20 +57,27 @@ def theory_lambdas(condition, rep):
         print(f"lambda_star_loo is NaN for {condition} rep {rep}: skipping theory_const", flush=True)
     # Task 9 stores no leave-one-out per-t values, so the schedule is the condition-level one for every rep.
     per_t = np.array(m["lambda_star_t"])
-    ts = 0.025 + 0.05 * np.arange(len(per_t))
     sched = None
     if np.isfinite(per_t).all():
-        sched = schedule_from_grid(ts, np.clip(per_t, 0, LAMBDA_MAX))
+        sched = schedule_from_grid(TS, np.clip(per_t, 0, LAMBDA_MAX))
     else:
         print(f"lambda_star_t has NaN for {condition}: skipping theory_sched", flush=True)
     return const, sched
 
 
-def done_cells(csv_path):
+def done_cells(csv_path, sizes):
+    """(method, w, noise, n) of the rows already in csv_path. A row whose n differs from the requested
+    size for its noise set means the file came from a different run, so stop rather than mix."""
     if not csv_path.exists():
         return set()
+    done = set()
     with open(csv_path) as f:
-        return {(r["method"], float(r["w"]), r["noise"]) for r in csv.DictReader(f)}
+        for r in csv.DictReader(f):
+            if int(r["n"]) != sizes[r["noise"]]:
+                raise ValueError(f"{csv_path}: {r['method']} w={r['w']} {r['noise']} has n={r['n']}, "
+                                 f"this run uses n={sizes[r['noise']]}; use a different --out")
+            done.add((r["method"], float(r["w"]), r["noise"], int(r["n"])))
+    return done
 
 
 def append_row(csv_path, row):
@@ -91,6 +99,7 @@ def main():
     ap.add_argument("--ws", help="comma-separated subset of the weights")
     ap.add_argument("--n_tune", type=int, default=500)
     ap.add_argument("--n_test", type=int, default=1500)
+    ap.add_argument("--out", help="output directory; default results/celeba/mix/eval/<model>")
     ap.add_argument("--judge", help="judge name; default is the one in results/celeba/judges/selected.txt")
     ap.add_argument("--data", default="data/celeba/celeba64.npz")
     args = ap.parse_args()
@@ -101,8 +110,10 @@ def main():
         condition, rep = condition or parsed_condition, rep or parsed_rep
     methods = args.methods.split(",") if args.methods else list(METHODS)
     ws = [float(w) for w in args.ws.split(",")] if args.ws else WS
-    out = MIX / "eval" / args.model
+    out = Path(args.out or MIX / "eval" / args.model)
     csv_path = out / "cells.csv"
+    sizes = {"tune": args.n_tune, "test": args.n_test}
+    done = done_cells(csv_path, sizes)  # fail before loading anything if the directory holds another run
     for sub in ["feats_tune", "probs_tune", "probs_test"]:
         (out / sub).mkdir(parents=True, exist_ok=True)
 
@@ -120,7 +131,6 @@ def main():
     val_ab = take(np.load(MIX / "sets" / "val.npz")["joint"])
     test_images, test_cells = load_split("test")
     refs = {"tune": val_ab, "test": test_images[test_cells == AB]}
-    sizes = {"tune": args.n_tune, "test": args.n_test}
     seeds = {"tune": 2, "test": 3}
     ref_feats = {k: inc.features(v) for k, v in refs.items()}
     hit_real = {k: float((judge(v).argmax(1) == AB).mean()) for k, v in refs.items()}
@@ -131,7 +141,6 @@ def main():
         f_train_joint = inc.features(take(np.load(sets_path)["joint"]))
         f_val_ab = ref_feats["tune"]
 
-    done = done_cells(csv_path)
     for noise in ["tune", "test"]:
         g = torch.Generator().manual_seed(seeds[noise])
         x0 = torch.randn(sizes[noise], 3, 64, 64, generator=g).to(dev)  # CPU draw: same x0 on every machine
@@ -144,7 +153,7 @@ def main():
             if method == "theory_sched" and theory_sched is None:
                 continue
             for w in ws:
-                if (method, w, noise) in done:
+                if (method, w, noise, sizes[noise]) in done:
                     continue
                 lam_fn = theory_sched if method == "theory_sched" else lam
                 samples = to_uint8(generate(mix_velocity(model, w, lam_fn), x0)).cpu()

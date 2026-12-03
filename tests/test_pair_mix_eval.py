@@ -1,9 +1,10 @@
 import numpy as np
+import pytest
 import torch
 
 from celebaflow.fid import kid, kid_bootstrap_se, kid_full
 from celebaflow.guidance_mix import mix_velocity, terms
-from celebaflow.pair_mix_eval import nn_ratio
+from celebaflow.pair_mix_eval import done_cells, nn_ratio
 from tests.test_guidance_mix import stub_model
 
 
@@ -32,3 +33,25 @@ def test_fast_paths_equal_general_formula():
     for lam in (0.0, 1.0):
         want = v0 + 2.0 * (lam * J + (1 - lam) * P)
         assert torch.allclose(mix_velocity(m, 2.0, lam)(x, 0.3), want)
+
+
+def test_kid_full_unequal_sizes_matches_double_loop():
+    rng = np.random.default_rng(3)
+    x, y = rng.normal(size=(40, 7)), rng.normal(0.5, 1, size=(9, 7))
+    n, m, d = len(x), len(y), x.shape[1]
+
+    def k(a, b):
+        return (a @ b / d + 1) ** 3
+
+    xx = sum(k(x[i], x[j]) for i in range(n) for j in range(n) if i != j) / (n * (n - 1))
+    yy = sum(k(y[i], y[j]) for i in range(m) for j in range(m) if i != j) / (m * (m - 1))
+    xy = sum(k(x[i], y[j]) for i in range(n) for j in range(m)) / (n * m)
+    assert np.isclose(kid_full(x, y), xx + yy - 2 * xy)
+
+
+def test_done_cells_rejects_different_n(tmp_path):
+    path = tmp_path / "cells.csv"
+    path.write_text("method,w,noise,n\nproduct,1.0,tune,50\n")
+    assert done_cells(path, {"tune": 50, "test": 100}) == {("product", 1.0, "tune", 50)}
+    with pytest.raises(ValueError, match="product"):
+        done_cells(path, {"tune": 500, "test": 1500})

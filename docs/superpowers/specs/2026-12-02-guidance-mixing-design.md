@@ -83,7 +83,9 @@ No images are held out from train as references, because a random holdout would 
 
 **Selection.** The judge with the highest val balanced accuracy over the four cells is chosen, provided it reaches:
 - recall of at least 0.80 on val blond men;
-- precision of at least 0.80 on val "blond man" calls.
+- for each of the other three cells (blond women, dark-haired men, neither), at most 10% of its val images called "blond man".
+
+Precision on the natural mix is not used. Blond men are 0.9% of val, so 0.80 precision would need a false-"blond man" rate near 0.2%, below CelebA's own label noise. The judge scores samples generated for "blond man", where the per-cell false rates are what matter. (Revision 7: the first run had every candidate at precision 0.04–0.26.)
 
 If none passes, we stop and report back before any flow-model training.
 

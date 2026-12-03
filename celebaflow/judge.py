@@ -282,13 +282,101 @@ def load_split(split, path="data/celeba/celeba64.npz"):
     return images, cells_of(d["attrs"][rows])
 
 
+def label_noise_grid(images, out_png, title, max_images=64, seed=0):
+    """Save up to max_images of the (N, 3, 64, 64) uint8 images, 8 per row, chosen with a fixed seed.
+    The title may use {shown} and {total}."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    n_total = len(images)
+    shown = np.sort(np.random.default_rng(seed).permutation(n_total)[:max_images])
+    cols = 8
+    rows = max((len(shown) + cols - 1) // cols, 1)
+    fig, axes = plt.subplots(rows, cols, figsize=(cols * 1.2, rows * 1.2 + 0.5), squeeze=False)
+    for ax in axes.ravel():
+        ax.axis("off")
+    for ax, i in zip(axes.ravel(), shown):
+        ax.imshow(np.asarray(images[i]).transpose(1, 2, 0))
+    fig.suptitle(title.format(shown=len(shown), total=n_total), fontsize=10)
+    Path(out_png).parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_png, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+
+def celeba_aug_attr_probs(imgs_uint8):
+    net, layout, _ = load_classifier("celeba_aug", 1.0)
+    p = predict(net, layout, torch.as_tensor(imgs_uint8)).cpu().numpy()
+    return p[:, BLOND], p[:, MALE]
+
+
+def fit_prior_rule(images_val, cells_val):
+    """Fit the prior_rule candidate's prior on val and save it."""
+    p_blond, p_male = celeba_aug_attr_probs(images_val)
+    folder = JUDGES / "prior_rule"
+    folder.mkdir(parents=True, exist_ok=True)
+    np.save(folder / "prior.npy", fit_prior(p_blond, p_male, cells_val))
+    (folder / "kind.txt").write_text("prior_rule\n")
+
+
+def predicted_cells(judge, images):
+    return np.asarray(judge(images)).argmax(1)
+
+
+def run_select(candidates=("prior_rule", "fourway", "clip_probe", "clip_zeroshot"), fig_dir="figures/celeba/mix"):
+    images_val, cells_val = load_split("val")
+    images_test, cells_test = load_split("test")
+    fit_prior_rule(images_val, cells_val)
+
+    judges, val_metrics, test_metrics = {}, {}, {}
+    for name in candidates:
+        if not (JUDGES / name / "kind.txt").exists():
+            print(f"skipping {name}: no {JUDGES / name / 'kind.txt'}", flush=True)
+            continue
+        judges[name] = load_judge(name)
+        val_metrics[name] = cell_metrics(predicted_cells(judges[name], images_val), cells_val)
+        test_metrics[name] = cell_metrics(predicted_cells(judges[name], images_test), cells_test)
+
+    selected = select_judge(val_metrics)
+    (JUDGES / "selection.json").write_text(json.dumps(
+        {"val": val_metrics, "test": test_metrics, "selected": selected}, indent=1))
+    print(f"{'candidate':15s} {'split':5s} {'bal_acc':>8s} {'AB_rec':>7s} {'AB_prec':>8s}")
+    for name in val_metrics:
+        for split, metrics in (("val", val_metrics), ("test", test_metrics)):
+            m = metrics[name]
+            print(f"{name:15s} {split:5s} {m['balanced_acc']:8.3f} {m['ab_recall']:7.3f} {m['ab_precision']:8.3f}")
+
+    selected_file = JUDGES / "selected.txt"
+    selected_file.unlink(missing_ok=True)
+    if selected is None:
+        print("no candidate has AB recall and precision >= 0.80 on val; nothing selected", flush=True)
+        return
+    selected_file.write_text(selected + "\n")
+    print(f"selected: {selected}")
+
+    judge = judges[selected]
+    images_train, cells_train = load_split("train")
+    train_ab = predicted_cells(judge, images_train[cells_train == 3]) == 3
+    print(f"AB rate of {selected}: train {train_ab.mean():.3f} (n={len(train_ab)}), "
+          f"val {val_metrics[selected]['ab_recall']:.3f}, test {test_metrics[selected]['ab_recall']:.3f}")
+
+    pred_val = predicted_cells(judge, images_val)
+    label_noise_grid(images_val[(cells_val == 3) & (pred_val != 3)], Path(fig_dir) / "judge_rejected_val_ab.png",
+                     "Val blond men the judge rejects ({shown} shown / {total} total)")
+    label_noise_grid(images_val[(cells_val != 3) & (pred_val == 3)], Path(fig_dir) / "judge_false_ab_val.png",
+                     "Val non-blond-men the judge calls AB ({shown} shown / {total} total)")
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("command", choices=["fourway", "clip"])
+    p.add_argument("command", choices=["fourway", "clip", "select"])
     p.add_argument("--steps", type=int, default=20000)
     args = p.parse_args()
     if args.command == "clip":
         run_clip()
+        return
+    if args.command == "select":
+        run_select()
         return
     images_train, cells_train = load_split("train")
     images_val, cells_val = load_split("val")

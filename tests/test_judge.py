@@ -86,3 +86,73 @@ def test_zero_shot_argmax():
     f, cells, means = _clusters(seed=0)
     probs = zero_shot(f, means / np.linalg.norm(means, axis=1, keepdims=True))
     assert (probs.argmax(1) == cells).all() and np.allclose(probs.sum(1), 1, atol=1e-5)
+
+
+def test_label_noise_grid_writes_png(tmp_path):
+    from celebaflow.judge import label_noise_grid
+    imgs = np.random.default_rng(0).integers(0, 255, (100, 3, 64, 64), dtype=np.uint8)
+    label_noise_grid(imgs, tmp_path / "g.png", "x ({shown} shown / {total} total)")
+    assert (tmp_path / "g.png").stat().st_size > 0
+
+
+def _fake_world(monkeypatch, tmp_path, good_ab_recall):
+    """40 images, cell = id % 4. Stub judges 'good' (misses some AB) and 'bad' (always cell 0); others are missing."""
+    from celebaflow import judge as J
+    monkeypatch.setattr(J, "JUDGES", tmp_path / "judges")
+    (tmp_path / "judges").mkdir()
+    cells = np.arange(40) % 4
+    imgs = np.zeros((40, 3, 64, 64), np.uint8)
+    imgs[:, 0, 0, 0] = np.arange(40)
+    monkeypatch.setattr(J, "load_split", lambda split: (imgs, cells))
+    monkeypatch.setattr(J, "celeba_aug_attr_probs",
+                        lambda x: (np.isin(cells, [1, 3]) * 0.8 + 0.1, np.isin(cells, [2, 3]) * 0.8 + 0.1))
+
+    n_ab_missed = round(10 * (1 - good_ab_recall))
+
+    def good(x):
+        ids = np.asarray(x)[:, 0, 0, 0]
+        pred = ids % 4
+        pred[(pred == 3) & (ids // 4 < n_ab_missed)] = 0
+        return np.eye(4)[pred]
+
+    judges = {"good": J.Judge(good), "bad": J.Judge(lambda x: np.eye(4)[np.zeros(len(x), int)])}
+    for name in judges:
+        (tmp_path / "judges" / name).mkdir()
+        (tmp_path / "judges" / name / "kind.txt").write_text("stub")
+    monkeypatch.setattr(J, "load_judge", lambda name: judges[name])
+    return J
+
+
+def test_run_select_writes_files_and_skips_missing(monkeypatch, tmp_path, capsys):
+    import json
+    J = _fake_world(monkeypatch, tmp_path, good_ab_recall=0.9)
+    # prior_rule is fitted by run_select; stub its loader result as a perfect judge
+    judges_loaded = J.load_judge
+    perfect = J.Judge(lambda x: np.eye(4)[np.asarray(x)[:, 0, 0, 0] % 4])
+    monkeypatch.setattr(J, "load_judge", lambda name: perfect if name == "prior_rule" else judges_loaded(name))
+    J.run_select(candidates=("prior_rule", "good", "bad", "fourway"), fig_dir=tmp_path / "figs")
+    out = capsys.readouterr().out
+    sel = json.loads((tmp_path / "judges" / "selection.json").read_text())
+    assert sel["selected"] == "prior_rule"
+    assert set(sel["val"]) == set(sel["test"]) == {"prior_rule", "good", "bad"}
+    assert (tmp_path / "judges" / "selected.txt").read_text().strip() == "prior_rule"
+    assert (tmp_path / "judges" / "prior_rule" / "prior.npy").exists()
+    assert "skipping fourway" in out
+    assert "train 1.000" in out
+
+
+def test_run_select_none_when_no_candidate_passes(monkeypatch, tmp_path):
+    import json
+    J = _fake_world(monkeypatch, tmp_path, good_ab_recall=0.5)
+    J.run_select(candidates=("good", "bad"), fig_dir=tmp_path / "figs")
+    assert json.loads((tmp_path / "judges" / "selection.json").read_text())["selected"] is None
+    assert not (tmp_path / "judges" / "selected.txt").exists()
+    assert not (tmp_path / "figs").exists()
+
+
+def test_run_select_draws_both_grids(monkeypatch, tmp_path):
+    J = _fake_world(monkeypatch, tmp_path, good_ab_recall=0.9)
+    J.run_select(candidates=("good",), fig_dir=tmp_path / "figs")
+    assert (tmp_path / "judges" / "selected.txt").read_text().strip() == "good"
+    assert (tmp_path / "figs" / "judge_rejected_val_ab.png").exists()
+    assert (tmp_path / "figs" / "judge_false_ab_val.png").exists()

@@ -38,3 +38,29 @@ def test_fit_prior_boosts_rare_cell():
     prior = fit_prior(pb, pm, true)
     assert prior[0] == 1 and prior[3] > prior[2]
     assert (product_rule(pb, pm, prior) == 3).sum() > 0
+
+
+def test_train_fourway_learns_separable_toy(tmp_path, monkeypatch):
+    import torch
+    import torch.nn as nn
+
+    from celebaflow import judge
+
+    monkeypatch.setattr(judge, "make_classifier", lambda n: nn.Sequential(
+        nn.Conv2d(3, 8, 3, 2, 1), nn.ReLU(), nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Linear(8, n)))
+    colours = torch.tensor([[200, 20, 20], [20, 200, 20], [20, 20, 200], [200, 200, 20]], dtype=torch.uint8)
+
+    def make(n_per_cell):
+        cells = np.repeat(np.arange(4), n_per_cell)
+        return colours[torch.as_tensor(cells)][:, :, None, None].expand(-1, -1, 64, 64).contiguous(), cells
+
+    x_tr, c_tr = make(40)
+    x_va, c_va = make(10)
+    best = judge.train_fourway(x_tr, c_tr, x_va, c_va, tmp_path, steps=200, batch=32, lr=1e-2, val_every=50)
+    assert best["balanced_acc"] > 0.9
+    assert (tmp_path / "net.pt").exists() and (tmp_path / "val_metrics.json").exists()
+    assert (tmp_path / "kind.txt").read_text().strip() == "fourway"
+    monkeypatch.setattr(judge, "JUDGES", tmp_path.parent)
+    probs = judge.load_judge(tmp_path.name)(x_va)
+    assert probs.shape == (40, 4) and np.allclose(probs.sum(1), 1, atol=1e-4)
+    assert (probs.argmax(1) == c_va).mean() > 0.9

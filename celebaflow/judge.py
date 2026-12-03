@@ -2,14 +2,17 @@
 
 cell = 1*A + 2*B (0 neither, 1 A only, 2 B only, 3 AB), the same order as data.cell_index.
 """
+import argparse
 import itertools
+import json
 from pathlib import Path
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
-from celebaflow.classifier import load_classifier, predict
-from celebaflow.data import cell_index
+from celebaflow.classifier import augment, load_classifier, make_classifier, predict
+from celebaflow.data import SPLITS, cell_index, to_float
 
 JUDGES = Path("results/celeba/judges")
 BLOND, MALE = 9, 20
@@ -75,6 +78,8 @@ def load_judge(name):
     kind = (folder / "kind.txt").read_text().strip()
     if kind == "prior_rule":
         return load_prior_rule(folder)
+    if kind == "fourway":
+        return load_fourway(folder)
     raise NotImplementedError(f"judge kind {kind!r} is not implemented yet")
 
 
@@ -88,3 +93,89 @@ def load_prior_rule(folder):
         return probs / probs.sum(1, keepdims=True)
 
     return Judge(fn)
+
+
+@torch.no_grad()
+def fourway_probs(net, imgs_uint8, device, batch=1000):
+    net.eval()
+    out = []
+    for i in range(0, len(imgs_uint8), batch):
+        x = to_float(imgs_uint8[i:i + batch].to(device))
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
+            logits = net(x)
+        out.append(F.softmax(logits.float(), 1).cpu())
+    return torch.cat(out).numpy()
+
+
+def train_fourway(images_train, cells_train, images_val, cells_val, out, steps=20000, batch=256, lr=1e-3,
+                  val_every=1000, seed=0):
+    """Train a 4-way cell classifier on class-balanced batches (batch/4 images per cell, drawn uniformly within
+    the cell). images_*: uint8 tensors (N, 3, 64, 64); cells_*: int arrays in 0..3. Keeps the checkpoint with the
+    best val balanced_acc over the whole val split; returns its metrics."""
+    assert batch % 4 == 0, batch
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    torch.manual_seed(seed)
+    rng = np.random.default_rng(seed)
+    members = [np.nonzero(cells_train == c)[0] for c in range(4)]
+    assert all(len(m) > 0 for m in members), [len(m) for m in members]
+    images_train = images_train.to(device)
+    labels = torch.as_tensor(cells_train, device=device)
+
+    net = make_classifier(4).to(device)
+    opt = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=0.05)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=steps)
+    best, best_metrics = -1.0, None
+    for step in range(1, steps + 1):
+        net.train()
+        idx = torch.as_tensor(np.concatenate([rng.choice(m, batch // 4) for m in members]), device=device)
+        x = augment(to_float(images_train[idx]))
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
+            logits = net(x)
+        loss = F.cross_entropy(logits.float(), labels[idx])
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        opt.step()
+        sched.step()
+        if step % val_every == 0 or step == steps:
+            metrics = cell_metrics(fourway_probs(net, images_val, device).argmax(1), cells_val)
+            print(json.dumps({"step": step, "loss": round(loss.item(), 4), "balanced_acc": metrics["balanced_acc"],
+                              "ab_recall": metrics["ab_recall"], "ab_precision": metrics["ab_precision"]}),
+                  flush=True)
+            if metrics["balanced_acc"] > best:
+                best, best_metrics = metrics["balanced_acc"], {**metrics, "step": step}
+                torch.save(net.state_dict(), out / "net.pt")
+                (out / "val_metrics.json").write_text(json.dumps(best_metrics, indent=1))
+    (out / "kind.txt").write_text("fourway\n")
+    return best_metrics
+
+
+def load_fourway(folder):
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    net = make_classifier(4)
+    net.load_state_dict(torch.load(folder / "net.pt", map_location="cpu"))
+    net.to(device).eval()
+    return Judge(lambda imgs_uint8: fourway_probs(net, torch.as_tensor(imgs_uint8), device))
+
+
+def load_split(split, path="data/celeba/celeba64.npz"):
+    d = np.load(path)
+    rows = np.nonzero(d["split"] == SPLITS[split])[0]
+    images = torch.from_numpy(d["images"][rows]).permute(0, 3, 1, 2).contiguous()
+    return images, cells_of(d["attrs"][rows])
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("command", choices=["fourway"])
+    p.add_argument("--steps", type=int, default=20000)
+    args = p.parse_args()
+    images_train, cells_train = load_split("train")
+    images_val, cells_val = load_split("val")
+    best = train_fourway(images_train, cells_train, images_val, cells_val, JUDGES / "fourway", steps=args.steps)
+    print("best val", json.dumps(best))
+
+
+if __name__ == "__main__":
+    main()

@@ -116,3 +116,42 @@ def test_cli_runs_with_missing_conditions(tmp_path, monkeypatch):
     assert "center" not in tests["missing"]["equivalence_skipped"] and "m_low" in tests["missing"]["equivalence_skipped"]
     assert tests["practical"]["theory_const"]["kid_w1"]["n"] == 3
     assert (fig_dir / "kid_vs_lambda_w1.png").exists()
+
+
+def boots_with_p(p_by_condition, n_boot=100):
+    """boot_best arrays whose share of spreads above the margin is p_c for each condition."""
+    out = {}
+    for c, p in zip(CONDITIONS, p_by_condition):
+        boot = np.zeros((n_boot, 3))
+        boot[: round(p * n_boot), 0] = 1.0
+        out[c] = boot
+    return out
+
+
+def test_equivalence_p_is_bonferroni_over_three_failures():
+    from celebaflow.mix_plots import equivalence_summary
+    s = equivalence_summary(boots_with_p([0] * 6 + [0.02, 0.5, 0.6]))
+    assert s["p"] == pytest.approx(0.06)
+    assert s["n_pass"] == 7 and s["pass_count_rule"]
+    assert "3" in s["p_definition"] and "Bonferroni" in s["p_definition"]
+
+
+def write_cells(path, kid):
+    path.mkdir(parents=True)
+    pd.DataFrame([dict(model="center_r1", method="product", w=1.0, noise="tune", n=10, kid=kid)]).to_csv(
+        path / "cells.csv", index=False)
+
+
+def test_load_cells_conflicting_duplicates_raise(tmp_path):
+    from celebaflow.mix_plots import load_cells
+    write_cells(tmp_path / "dir_a", 0.1)
+    write_cells(tmp_path / "dir_b", 0.2)
+    with pytest.raises(ValueError, match="dir_a.*dir_b|dir_b.*dir_a"):
+        load_cells(tmp_path)
+
+
+def test_load_cells_exact_duplicates_dropped(tmp_path):
+    from celebaflow.mix_plots import load_cells
+    write_cells(tmp_path / "dir_a", 0.1)
+    write_cells(tmp_path / "dir_b", 0.1)
+    assert len(load_cells(tmp_path)) == 1

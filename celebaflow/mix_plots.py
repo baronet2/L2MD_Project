@@ -10,6 +10,7 @@ import argparse
 import functools
 import itertools
 import json
+import subprocess
 import textwrap
 from pathlib import Path
 
@@ -37,10 +38,10 @@ KNOBS = {  # axis -> (knob value of each condition, predicted direction of lambd
 }
 PERM_SEED, BOOT_SEED, N_PERM = 0, 0, 10_000
 EQUIVALENCE_P_DEFINITION = (
-    f"p_c is the share of bootstrap spreads (max - min of best lambda over w = {EQUIVALENCE_WS}) above "
-    f"{EQUIVALENCE_MARGIN} for condition c. The single p is the {EQUIVALENCE_NEEDED}th-smallest p_c, so the test "
-    f"passes at level alpha exactly when at least {EQUIVALENCE_NEEDED} of the 9 conditions have p_c <= alpha. "
-    "A condition with no data has no p_c and counts as not passed."
+    f"p4 = min(1, {9 - EQUIVALENCE_NEEDED + 1}*p_({EQUIVALENCE_NEEDED})), where p_c is the share of bootstrap spreads "
+    f"(max - min of best lambda over w = {EQUIVALENCE_WS}) above {EQUIVALENCE_MARGIN} for condition c and p_({EQUIVALENCE_NEEDED}) "
+    f"is the {EQUIVALENCE_NEEDED}th-smallest p_c. Valid level-alpha test of '>= {EQUIVALENCE_NEEDED} of 9 conditions "
+    "equivalent' (Bonferroni over the 3 conditions allowed to fail). A condition with no data has no p_c."
 )
 
 
@@ -160,8 +161,18 @@ def paired_boot_ci(a, b, n_boot=2000, seed=0):
 
 def load_cells(eval_root):
     paths = sorted(Path(eval_root).glob("*/cells.csv"))
-    cells = pd.concat([pd.read_csv(p) for p in paths], ignore_index=True)
-    return cells.drop_duplicates(["model", "method", "w", "noise"])
+    cells = pd.concat([pd.read_csv(p).assign(source=p.parent.name) for p in paths], ignore_index=True)
+    key = ["model", "method", "w", "noise"]
+    values = [c for c in cells.columns if c not in key + ["source"]]
+    dup = cells[cells.duplicated(key, keep=False)]
+    conflict = dup.groupby(key)[values].nunique(dropna=False).gt(1).any(axis=1)
+    if conflict.any():
+        dirs = sorted(dup.set_index(key).loc[conflict[conflict].index].source.unique())
+        raise ValueError(f"cells with the same (model, method, w, noise) but different values in: {dirs}")
+    exact = cells.duplicated(key).sum()
+    if exact:
+        print(f"dropped {exact} exact duplicate cell rows", flush=True)
+    return cells.drop_duplicates(key).drop(columns="source")
 
 
 def kid_by_lambda(cells, noise, w=1.0):
@@ -245,7 +256,7 @@ def knob_test(models, values, alternative):
 
 
 def equivalence_summary(boot_by_condition):
-    """Per-condition p_c and pass flags, the pass count, and the single p (the 7th-smallest p_c)."""
+    """Per-condition p_c and pass flags, the pass count, and the Bonferroni p over the 7th-smallest p_c."""
     per_condition = {}
     for c in CONDITIONS:
         boot = boot_by_condition.get(c)
@@ -257,8 +268,8 @@ def equivalence_summary(boot_by_condition):
     ps = sorted(v["p"] for v in per_condition.values() if np.isfinite(v["p"]))
     n_pass = sum(v["pass"] for v in per_condition.values())
     return {
-        "n_pass": n_pass, "n_evaluated": len(ps), "passes": n_pass >= EQUIVALENCE_NEEDED,
-        "p": ps[EQUIVALENCE_NEEDED - 1] if len(ps) >= EQUIVALENCE_NEEDED else float("nan"),
+        "n_pass": n_pass, "n_evaluated": len(ps), "pass_count_rule": n_pass >= EQUIVALENCE_NEEDED,
+        "p": min(1.0, (9 - EQUIVALENCE_NEEDED + 1) * ps[EQUIVALENCE_NEEDED - 1]) if len(ps) >= EQUIVALENCE_NEEDED else float("nan"),
         "p_definition": EQUIVALENCE_P_DEFINITION, "per_condition": per_condition,
     }
 
@@ -443,6 +454,13 @@ def plot_kid_vs_lambda(conds, models, path):
 # ---------------------------------------------------------------- CLI
 
 
+def git_commit():
+    try:
+        return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
 def jsonable(o):
     if isinstance(o, dict):
         return {k: jsonable(v) for k, v in o.items()}
@@ -493,7 +511,8 @@ def main():
     tests["missing"] = missing
     tests["environment"] = {"numpy": np.__version__, "scipy": scipy.__version__, "torch": torch.__version__,
                             "perm_seed": PERM_SEED, "n_perm_large": N_PERM, "boot_seed": BOOT_SEED, "n_boot": args.n_boot,
-                            "practical_n_boot": 2000, "tune_noise_seed": 2, "test_noise_seed": 3}
+                            "practical_n_boot": 2000, "tune_noise_seed": 2, "test_noise_seed": 3,
+                            "pandas": pd.__version__, "git_commit": git_commit()}
     json.dump(jsonable(tests), open(fig_dir / "tests.json", "w"), indent=1)
 
     models.to_csv(fig_dir / "best_lambda_by_model.csv")

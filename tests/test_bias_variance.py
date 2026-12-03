@@ -1,7 +1,8 @@
 import numpy as np
 import torch
 
-from celebaflow.bias_variance import MomentSums, estimates, field_lambda, jackknife_se
+from celebaflow.bias_variance import (MomentSums, _sq, estimates, field_lambda, jackknife_se,
+                                    paired_jdiag)
 
 R, D = 4, 50
 
@@ -78,3 +79,23 @@ def test_jackknife_se():
     x = np.array([1.0, 2.0, 4.0, 7.0])
     loo_means = np.array([np.delete(x, i).mean() for i in range(4)])
     assert abs(jackknife_se(loo_means) - x.std(ddof=1) / 2) < 1e-12
+
+
+def test_paired_jdiag_unbiased_when_conditions_share_noise():
+    # Same mean in both conditions, but replicate r shares a large noise component across them,
+    # as conditions do when they reuse the same single-label draws for a replicate id.
+    gen = torch.Generator().manual_seed(3)
+    g = torch.randn(D, generator=gen)
+    paired, unpaired = [], []
+    for _ in range(500):
+        shared = 3.0 * torch.randn(R, 1, D, generator=gen)
+        Ja = g + shared + 0.5 * torch.randn(R, 1, D, generator=gen)
+        Jc = g + shared + 0.5 * torch.randn(R, 1, D, generator=gen)
+        paired.append(paired_jdiag(Ja, Jc))
+        # the earlier statistic: |mean Ja - mean Jc|^2 - (var_a / R + var_c / R)
+        unpaired.append(_sq(Ja.mean(0) - Jc.mean(0))
+                        - (estimates(Ja, Ja)["var_J"] + estimates(Jc, Jc)["var_J"]) / R)
+    paired, unpaired = np.array(paired), np.array(unpaired)
+    assert abs(paired.mean()) < 3 * paired.std(ddof=1) / np.sqrt(len(paired))
+    # the unpaired statistic subtracts shared variance it should not, so it is clearly negative
+    assert unpaired.mean() < -3 * unpaired.std(ddof=1) / np.sqrt(len(unpaired))

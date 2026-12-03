@@ -102,10 +102,16 @@ def jackknife_se(values):
     return float(np.sqrt((n - 1) / n * ((values - values.mean()) ** 2).sum()))
 
 
-def jdiag_vs_center(jbar_a, jbar_c, var_J_a, R_a, var_J_c, R_c):
-    """sum over points of |Jbar_a - Jbar_c|^2 - (var_J_a / R_a + var_J_c / R_c); about 0 if the means agree."""
-    diff = jbar_a.astype(np.float64) - jbar_c.astype(np.float64)
-    return float((diff ** 2).sum() - (var_J_a / R_a + var_J_c / R_c))
+def paired_jdiag(J_a, J_c):
+    """Unbiased estimate of the sum over points of |E J_a - E J_c|^2, from J_a, J_c of shape [R, N, ...].
+
+    Replicate r of a condition is paired with replicate r of center: conditions reuse the same
+    single-label and unconditional draws for a replicate id, so J_a and J_c are correlated and an
+    unpaired variance correction would over-subtract. With d_r = J_a,r - J_c,r iid over r, the estimate is
+    (|sum_r d_r|^2 - sum_r |d_r|^2) / (R (R - 1)) = |mean d|^2 - sum_r |d_r - mean d|^2 / (R (R - 1))."""
+    R = J_a.shape[0]
+    d = J_a.double() - J_c.double()
+    return (_sq(d.sum(0)) - _sq(d)) / (R * (R - 1))
 
 
 def conditions_in(models_root):
@@ -140,9 +146,13 @@ def mean_j_ref(ref_paths, images, x0, dev):
     return out
 
 
-def run_condition(name, paths, images, x0, j_ref, dev, out_dir):
+def run_condition(name, paths, center_paths, images, x0, j_ref, dev, out_dir):
+    """`center_paths`: the center checkpoints of replicates 1..R paired with this condition's (None if unavailable)."""
     R = len(paths)
     models = [load_ema(p, dev)[0] for p in paths]
+    pair = name != "center" and center_paths is not None and len(center_paths) >= R
+    center_models = [load_ema(p, dev)[0] for p in center_paths[:R]] if pair else []
+    jdiag = 0.0 if name == "center" else float("nan")
     sums = MomentSums(R, len(TS))
     jbar = np.zeros((len(TS), *images.shape), dtype=np.float32)
     fl_num = fl_den = 0.0
@@ -151,12 +161,15 @@ def run_condition(name, paths, images, x0, j_ref, dev, out_dir):
             x = points(images[sl], x0[sl], ti)
             J, P = (torch.stack(v) for v in zip(*[terms(m, x, TS[ti])[1:] for m in models]))
             sums.add(J, P, ti)
+            if pair:
+                J_c = torch.stack([terms(m, x, TS[ti])[1] for m in center_models])
+                jdiag = (0.0 if np.isnan(jdiag) else jdiag) + paired_jdiag(J, J_c)
             jbar[ti, sl] = J.mean(0).cpu().numpy()
             if j_ref is not None:
                 num, den = field_lambda(J, P, j_ref[ti, sl].to(dev))
                 fl_num += num
                 fl_den += den
-    del models
+    del models, center_models
     torch.cuda.empty_cache()
 
     a = sums.sums[-1]
@@ -172,6 +185,7 @@ def run_condition(name, paths, images, x0, j_ref, dev, out_dir):
         "b2_raw": b2_raw, "b2_clipped": max(b2_raw, 0.0),
         "var_J_sum": float(a["var_J"].sum()), "var_P_sum": float(a["var_P"].sum()), "cov_sum": float(a["cov"].sum()),
         "lambda_field": fl_num / fl_den if j_ref is not None else None,
+        "jdiag_vs_center": jdiag,
         "flags": sums.flags(),
         "noise_seed": NOISE_SEED, "torch": torch.__version__, "numpy": np.__version__,
     }
@@ -186,9 +200,6 @@ def write_summary(out_dir):
         with open(path) as f:
             r = json.load(f)
         results[r["condition"]] = r
-    jbar_c, c = None, results.get("center")
-    if c is not None:
-        jbar_c = np.load(os.path.join(out_dir, "jbar_center.npy"))
     cols = ["condition", "R", "lambda_star", "se_jack", "lambda_field", "b2_raw", "b2_clipped",
             "var_J_sum", "var_P_sum", "cov_sum", "jdiag_vs_center", "flags"]
     order = sorted(results, key=lambda n: CONDITIONS.index(n) if n in CONDITIONS else len(CONDITIONS))
@@ -197,14 +208,7 @@ def write_summary(out_dir):
         w.writeheader()
         for n in order:
             r = results[n]
-            if c is None:
-                jd = float("nan")
-            elif n == "center":
-                jd = 0.0
-            else:
-                jd = jdiag_vs_center(np.load(os.path.join(out_dir, f"jbar_{n}.npy")), jbar_c,
-                                     r["var_J_sum"], r["R"], c["var_J_sum"], c["R"])
-            w.writerow({**{k: r[k] for k in cols[:-2]}, "jdiag_vs_center": jd, "flags": ";".join(r["flags"])})
+            w.writerow({**{k: r[k] for k in cols[:-1]}, "flags": ";".join(r["flags"])})
 
 
 def main():
@@ -219,6 +223,7 @@ def main():
     os.makedirs(args.out, exist_ok=True)
 
     conds = conditions_in(args.models_root)
+    center_paths = conds.get("center")
     if args.only:
         conds = {c: conds[c] for c in args.only.split(",")}
     idx = np.load(args.val_sets)["joint"]
@@ -235,7 +240,7 @@ def main():
 
     for name, paths in conds.items():
         print(name, len(paths), "replicates", flush=True)
-        run_condition(name, paths, images, x0, j_ref, dev, args.out)
+        run_condition(name, paths, center_paths, images, x0, j_ref, dev, args.out)
     write_summary(args.out)
 
 

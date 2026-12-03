@@ -6,7 +6,7 @@ import torch
 
 from celebaflow.fid import kid, kid_bootstrap_se, kid_full
 from celebaflow.guidance_mix import mix_velocity, terms
-from celebaflow.pair_mix_eval import done_cells, nn_ratio, theory_lambdas
+from celebaflow.pair_mix_eval import done_cells, nn_ratio, parse_args, theory_lambdas
 from tests.test_guidance_mix import stub_model
 
 
@@ -66,3 +66,9 @@ def test_done_cells_rejects_different_n(tmp_path):
     assert done_cells(path, {"tune": 50, "test": 100}) == {("product", 1.0, "tune", 50)}
     with pytest.raises(ValueError, match="product"):
         done_cells(path, {"tune": 500, "test": 1000})
+
+
+def test_compile_flag_is_off_by_default_and_steps_default_to_100():
+    assert not parse_args(["--model", "center_r1"]).compile
+    assert parse_args(["--model", "center_r1", "--compile"]).compile
+    assert parse_args(["--model", "center_r1"]).n_steps == 100

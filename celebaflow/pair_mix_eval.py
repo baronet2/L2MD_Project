@@ -89,7 +89,7 @@ def append_row(csv_path, row):
         writer.writerow(row)
 
 
-def main():
+def parse_args(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True, help="name such as center_r3 (condition center, rep 3)")
     ap.add_argument("--ckpt", help="checkpoint to use instead of the models directory")
@@ -99,12 +99,17 @@ def main():
     ap.add_argument("--ws", help="comma-separated subset of the weights")
     ap.add_argument("--n_tune", type=int, default=500)
     ap.add_argument("--n_test", type=int, default=1000)
-    ap.add_argument("--n_steps", type=int, default=50, help="Euler steps per sample")
+    ap.add_argument("--n_steps", type=int, default=100, help="Euler steps per sample")
     ap.add_argument("--out", help="output directory; default results/celeba/mix/eval/<model>")
     ap.add_argument("--moments", default=MIX / "moments", help="directory with Task 9's <condition>.json")
     ap.add_argument("--judge", help="judge name; default is the one in results/celeba/judges/selected.txt")
     ap.add_argument("--data", default="data/celeba/celeba64.npz")
-    args = ap.parse_args()
+    ap.add_argument("--compile", action="store_true", help="torch.compile the model before sampling")
+    return ap.parse_args(argv)
+
+
+def main():
+    args = parse_args()
 
     condition, rep = args.condition, args.rep
     if condition is None or rep is None:
@@ -121,6 +126,8 @@ def main():
 
     dev = "cuda"
     model, _ = load_ema(args.ckpt or MIX / "models" / args.model / "best.pt")
+    if args.compile:
+        model = torch.compile(model)
     judge = load_judge(args.judge or Path("results/celeba/judges/selected.txt").read_text().strip())
     inc = Inception(dev)
     theory_const, theory_sched = theory_lambdas(condition, rep, args.moments)

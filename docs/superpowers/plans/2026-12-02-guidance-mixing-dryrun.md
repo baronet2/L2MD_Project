@@ -74,7 +74,7 @@ Job 25532734 (`slurm/jobs/mix_steps_check.sh`, 11:16 on one GPU, about 0.19 GPU-
 
 **Verdict: FAIL.** The KID criterion fails in 7 of 9 cells (2 of 9 cells pass); the hit-rate criterion passes in all 9. In every cell KID is higher at 50 steps, by 0.0033 to 0.0059, while the hit rate changes by at most 0.010. The pre-specified rule was not changed. The `--n_steps` default stays at 50 pending the user's decision.
 
-## GPU-hour extrapolation, first basis (6 w, 2,000 samples, 100 steps; RTX PRO 6000 numbers)
+## GPU-hour extrapolation, first basis (6 w, 2,000 samples, 100 eager steps; RTX PRO 6000 numbers)
 
 Only the 40 replicate models are sampled; the 2 reference models are trained and enter the moments but are not evaluated.
 
@@ -85,19 +85,31 @@ Only the 40 replicate models are sampled; the 2 reference models are trained and
 - **Total: about 286 GPU-h.** With w in {1, 2, 4} only: 29 x 3 x 2000 x 100 = 17.4M sample-pass-steps = 3.13 h per model, 40 x 3.13 = 125.2 GPU-h, total about 161 GPU-h.
 - Only the RTX PRO 6000 was timed; l40s, h100, h200 and b200 are unmeasured. Training peaked at 32,303 MiB of `nvidia-smi` memory.used, which includes allocator cache and is not the required minimum.
 
-## Revision 8 (50 steps, w in {1, 2, 4, 8}, n_tune 500, n_test 1,000)
+## Compile timing
 
-The 50-step setting failed its pre-specified check above and is pending the user's decision. The numbers below assume it stands.
+Rates in ms per sample per network pass per Euler step, from timing jobs with three repeats each; logs in `results/celeba/mix/dryrun/compile_timing/`:
 
-- Sampling: 29 passes x 4 w x (500 + 1,000) samples x 50 steps = 8.70M sample-pass-steps per model x 0.648 ms = 5,638 s = 1.566 h. 40 x 1.566 = **62.6 GPU-h**. Spec section 10 gives 63; its arithmetic holds.
-- Training 35.3, moments 0.21, KID bootstraps and plots 2 (the spec's figure, unmeasured at full size): remaining work = 35.3 + 0.21 + 62.6 + 2 = **100.1 GPU-h**.
-- The spec's table rows (3 + 35 + 0.2 + 63 + 2) sum to 103.2, not "about 100"; 100.2 excludes the finished judge stage. GPU-hours already spent: judge about 3 (spec), dry run 1.35, timing jobs about 0.15, steps check 0.19, about 4.7 in all, so the projected total is about 105 against the 100 GPU-h budget. If the steps check leads to 100 steps, sampling doubles to about 125 GPU-h.
+| GPU | eager | `torch.compile` | Job, log |
+|---|---|---|---|
+| RTX PRO 6000 Blackwell | 0.653 | 0.242 | 25536926, `rtx6000-25536926.log` |
+| B200 | 0.239 | 0.091 | 25536927, `b200-25536927.log` |
+
+Compile speeds sampling up by about 2.7x on both GPUs, and the B200 is about 2.7x faster than the RTX PRO 6000 in both modes. So the GPU type and compile together account for the gap in the previous section: the step-3 run (B200, compiled) measured 0.145 ms, against 0.091 ms for the same GPU and mode here. The remaining 1.6x between those two numbers is unexplained and was not measured (the step-3 timing is a per-cell wall time that includes its own overheads).
+
+## Revision 8 (w in {1, 2, 4, 8}, n_tune 500, n_test 1,000, compiled 100-step sampler)
+
+The 50-step setting failed its pre-specified check above, so the `--n_steps` default was reverted to 100 and `pair_mix_eval` gained `--compile` (off by default; `mix_sample.sh` passes it). Rates are the RTX PRO 6000 compiled rate, the slowest GPU allowed (l40s is untimed and excluded from the training and sampling jobs).
+
+- Sampling: 29 passes x 4 w x (500 + 1,000) samples x 100 steps = 17.4M sample-pass-steps per model x 0.242 ms = 4,211 s = 1.17 h. 40 x 1.17 = **46.8 GPU-h**.
+- Training 35.3, moments 0.21, KID bootstraps and plots 2 (the spec's figure, unmeasured at full size): remaining work = 35.3 + 0.21 + 46.8 + 2 = **84.3 GPU-h**.
+- Already spent about 5 (judge about 3 from the spec, dry run 1.35, timing and steps checks about 0.5, compile timing jobs). Total about **89 GPU-h**.
+- The sampling, training and Task 11 timings were measured eager or with compile as stated; the compiled sampling rate was measured on a single cell, not on a full `pair_mix_eval` run, so the first compiled production job should be checked against 1.17 h.
 
 ## Recommended `--time` (measured x 1.5, rounded up to a whole hour)
 
-- `mix_train.sh`: 0.84 h x 1.5 = 1.26, so **02:00:00** (was 04:00:00).
+- `mix_train.sh`: 0.84 h x 1.5 = 1.26, so **02:00:00** (was 04:00:00); constraint `b200|h200|h100|rtx6000`.
 - `mix_moments.sh`: 0.21 h x 1.5 = 0.32, so **01:00:00** (was 02:00:00).
-- `mix_sample.sh` (revision 8): 1.566 h x 1.5 = 2.35, so **03:00:00**; array 1-40. At 100 steps it would be 3.13 h x 1.5 = 4.7, so 05:00:00. Resume works through `cells.csv`.
+- `mix_sample.sh`: 1.17 h x 1.5 = 1.76, so **02:00:00**; array 1-40; `--compile`; constraint `b200|h200|h100|rtx6000`. Resume works through `cells.csv`.
 
 ## Code bugs
 

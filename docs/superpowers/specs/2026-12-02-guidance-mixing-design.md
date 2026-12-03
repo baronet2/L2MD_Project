@@ -1,6 +1,6 @@
 # Mixing joint and product guidance: a bias–variance proof of concept on Blond + Male
 
-Date: 2026-12-02 (sixth revision, after an independent design review; revision 8 on 2026-12-03 cut sampling to fit the budget, see section 10). Branch: `celeba-simon`. Scope: one label pair, so the design can be iterated quickly. Budget: at most 100 GPU-hours, with parallel wall time under 24 h.
+Date: 2026-12-02 (sixth revision, after an independent design review; revision 8 on 2026-12-03 cut sampling to fit the budget and compiled the sampler, see section 10). Branch: `celeba-simon`. Scope: one label pair, so the design can be iterated quickly. Budget: at most 100 GPU-hours, with parallel wall time under 24 h.
 
 ## 1. Intent
 
@@ -226,7 +226,7 @@ At a single t, the same formula gives λ*(t).
 - J's data are the same across the n, κ and A/B conditions, since m is fixed at 100. So J̄ should not differ between them beyond noise: ‖J̄_a − J̄_b‖² − (σ̂²_J,a/R_a + σ̂²_J,b/R_b) ≈ 0.
 - Across the m conditions, the same statistic shows whether J's mean moves with m. A systematic move toward P at small m would mean J is biased there.
 
-## 7. Guidance methods (base M(∅), Euler, 50 steps)
+## 7. Guidance methods (base M(∅), Euler, 100 steps)
 
 | Method | v(x, t) |
 |---|---|
@@ -294,25 +294,34 @@ each against the better of joint and product (chosen on tuning). Reported as mea
 
 ## 10. Compute
 
-Measured basis (dry run, job 25493754, one RTX PRO 6000 Blackwell; `docs/superpowers/plans/2026-12-02-guidance-mixing-dryrun.md`):
-- sampling: 0.648 ms per sample per network pass per Euler step, all-in. This is about 4.5× the rate first assumed from `figures/celeba/step3_full/cells.csv`, which did not transfer to this U-Net;
-- training: 3.45 steps/s plus about 90 s compile, so 0.84 h per 10k-step model.
+Measured basis (dry run, job 25493754; `docs/superpowers/plans/2026-12-02-guidance-mixing-dryrun.md`; compile timing jobs 25536926 and 25536927, `results/celeba/mix/dryrun/compile_timing/`). Rates are ms per sample per network pass per Euler step:
+
+| GPU | eager | `torch.compile` |
+|---|---|---|
+| RTX PRO 6000 Blackwell | 0.653 | 0.242 |
+| B200 | 0.239 | 0.091 |
+
+Training runs at 3.45 steps/s plus about 90 s compile on the RTX PRO 6000, so 0.84 h per 10k-step model. Sampling is compiled. The budget uses the RTX PRO 6000 rates, the slowest GPU allowed. L40S is not timed, so the training and sampling jobs exclude it.
 
 | Stage | Size | GPU-hours |
 |---|---|---|
-| Judge stage | new 4-way classifier; CLIP features and probes | about 3 (done) |
+| Already spent | judge stage, dry run, step and compile checks | about 5 |
 | Flow training | 40 replicate models + 2 reference models, 10k steps each | about 35 |
 | Moments and field check | 74 model-runs × 20 t × 182 images | about 0.2 |
-| Sampling | 40 models × 29 passes per step (all 8 methods) × 4 w × 1,500 samples × 50 steps | about 63 |
+| Sampling | 40 models × 29 passes per step (all 8 methods) × 4 w × 1,500 samples × 100 steps × 0.242 ms | about 47 |
 | KID bootstraps, memorization, plots | | about 2 |
-| **Total** | | **about 100** |
+| **Total** | | **about 89** |
 
-Revision 8: the first estimate at 6 w, 2,000 samples and 100 steps was about 286 GPU-h. To fit the budget, the steps went from 100 to 50, w from {1, 2, 3, 4, 6, 8} to {1, 2, 4, 8}, and test samples from 1,500 to 1,000. All 8 methods and the 6-point λ grid stay. Before training, a check on one dry-run model compares 50 with 100 steps; it passes if, for product, joint and mix 0.5 at w ∈ {1, 4, 8}, every KID difference is within 2 bootstrap SE and every hit-rate difference is within 2 binomial SE. If the check fails, the user is asked before anything else changes.
+**Revision 8.**
+- The first estimate, with 6 w, 2,000 samples, 100 eager steps and the 40 sampled models, was about 286 GPU-h.
+- The user cut w to {1, 2, 4, 8} and test samples to 1,000. All 8 methods and the 6-point λ grid stay.
+- The steps were first cut to 50 as well. That failed its pre-specified check against 100 steps: on dryA_r1 at tune n = 500, KID rose by 0.003–0.006 in every cell, and 7 of 9 product/joint/mix-0.5 cells at w ∈ {1, 4, 8} fell outside 2 bootstrap SE. Hit rates were within 0.01.
+- Compiling the sampler made 100 steps affordable, so the steps stay at 100.
 
 **Wall time.**
 1. 42 training jobs at once, about 1 h each.
 2. Moments, under 1 h.
-3. 40 sampling jobs at once, about 1.6 h each.
+3. 40 sampling jobs at once, about 1.2 h each on the RTX PRO 6000, less on B200, H200 or H100.
 
 With free GPUs that is about 4 h, so queueing is the main uncertainty. Each stage is submitted by hand after the previous one finishes.
 

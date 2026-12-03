@@ -6,7 +6,7 @@ import torch
 
 from celebaflow.fid import kid, kid_bootstrap_se, kid_full
 from celebaflow.guidance_mix import mix_velocity, terms
-from celebaflow.pair_mix_eval import done_cells, nn_ratio, parse_args, theory_lambdas
+from celebaflow.pair_mix_eval import done_cells, nn_ratio, parse_args, save_cell_samples, theory_lambdas
 from tests.test_guidance_mix import stub_model
 
 
@@ -72,3 +72,16 @@ def test_compile_flag_is_off_by_default_and_steps_default_to_100():
     assert not parse_args(["--model", "center_r1"]).compile
     assert parse_args(["--model", "center_r1", "--compile"]).compile
     assert parse_args(["--model", "center_r1"]).n_steps == 100
+
+
+def test_save_cell_samples_shape_and_dtype(tmp_path):
+    samples = torch.randint(0, 256, (10, 3, 64, 64), dtype=torch.uint8)
+    save_cell_samples(tmp_path, "joint_w4", "tune", samples, 4)
+    saved = np.load(tmp_path / "samples" / "joint_w4_tune.npy")
+    assert saved.shape == (4, 64, 64, 3) and saved.dtype == np.uint8
+    assert (saved[2] == samples[2].permute(1, 2, 0).numpy()).all()
+
+
+def test_save_samples_is_off_by_default():
+    assert parse_args(["--model", "center_r1"]).save_samples == 0
+    assert parse_args(["--model", "center_r1", "--save_samples", "16"]).save_samples == 16

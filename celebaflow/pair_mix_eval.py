@@ -89,6 +89,12 @@ def append_row(csv_path, row):
         writer.writerow(row)
 
 
+def save_cell_samples(out, tag, noise, samples, k):
+    """Write the first k samples (uint8, N x 3 x 64 x 64) as a (k, 64, 64, 3) array."""
+    (out / "samples").mkdir(exist_ok=True)
+    np.save(out / "samples" / f"{tag}_{noise}.npy", samples[:k].permute(0, 2, 3, 1).numpy())
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True, help="name such as center_r3 (condition center, rep 3)")
@@ -105,6 +111,8 @@ def parse_args(argv=None):
     ap.add_argument("--judge", help="judge name; default is the one in results/celeba/judges/selected.txt")
     ap.add_argument("--data", default="data/celeba/celeba64.npz")
     ap.add_argument("--compile", action="store_true", help="torch.compile the model before sampling")
+    ap.add_argument("--save_samples", type=int, default=0,
+                    help="save the first K images of every cell to <out>/samples/<method>_w<w>_<noise>.npy")
     return ap.parse_args(argv)
 
 
@@ -151,6 +159,8 @@ def main():
         f_val_ab = ref_feats["tune"]
 
     for noise in ["tune", "test"]:
+        if sizes[noise] == 0:
+            continue
         g = torch.Generator().manual_seed(seeds[noise])
         x0 = torch.randn(sizes[noise], 3, 64, 64, generator=g).to(dev)  # CPU draw: same x0 on every machine
         for method in methods:
@@ -169,6 +179,8 @@ def main():
                 feats = inc.features(samples)
                 probs = np.asarray(judge(samples))
                 tag = f"{method}_w{w:g}"
+                if args.save_samples:
+                    save_cell_samples(out, tag, noise, samples, args.save_samples)
                 np.save(out / f"probs_{noise}" / f"{tag}.npy", probs)
                 if noise == "tune":
                     np.save(out / "feats_tune" / f"{tag}.npy", feats.astype(np.float16))

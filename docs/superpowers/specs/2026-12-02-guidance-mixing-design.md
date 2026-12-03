@@ -1,6 +1,6 @@
 # Mixing joint and product guidance: a bias–variance proof of concept on Blond + Male
 
-Date: 2026-12-02 (sixth revision, after an independent design review; revision 8 on 2026-12-03 cut sampling to fit the budget and compiled the sampler, see section 10). Branch: `celeba-simon`. Scope: one label pair, so the design can be iterated quickly. Budget: at most 100 GPU-hours, with parallel wall time under 24 h.
+Date: 2026-12-02 (sixth revision, after an independent design review; revision 8 on 2026-12-03 cut sampling to fit the budget and compiled the sampler, see section 10; revision 9 shortened training, see section 5). Branch: `celeba-simon`. Scope: one label pair, so the design can be iterated quickly. Budget: at most 100 GPU-hours, with parallel wall time under 24 h.
 
 ## 1. Intent
 
@@ -165,8 +165,8 @@ Each training set is drawn from the train split. Every image keeps one fixed lab
 - The two joint sets overlap, so the reference is the mean J of two models trained on 900 joint images each.
 
 **Training.**
-- Fine-tune from stage 1: 10,000 steps, lr 1e-4 with 1k warmup, EMA 0.999, fixed batch slots.
-- Every 1,000 steps, compute the validation loss with EMA weights in eval mode.
+- Fine-tune from stage 1: 2,000 steps, lr 1e-4 with 200 warmup steps, EMA 0.99, fixed batch slots. (Revision 9: the first run used 10,000 steps, 1k warmup and EMA 0.999, validated every 1,000 steps. All 10 models trained before it was cancelled picked step 1000, the first validation point. After that the joint-state val loss only rose (center 0.12 to 0.21; m_low 0.13 to 0.25) while the other three states stayed flat. EMA 0.999 starts from the stage-1 copy with a zero class embedding, so the step-1000 EMA was still 37% stage-1 weights. Those models are kept in `results/celeba/mix/models_10k_cancelled/`.)
+- Every 100 steps, compute the validation loss with EMA weights in eval mode.
 - **The validation set is the same for every condition:**
   - joint: the 182 val AB images;
   - A only: 1,000 val blond images, at natural composition;
@@ -301,16 +301,16 @@ Measured basis (dry run, job 25493754; `docs/superpowers/plans/2026-12-02-guidan
 | RTX PRO 6000 Blackwell | 0.653 | 0.242 |
 | B200 | 0.239 | 0.091 |
 
-Training runs at 3.45 steps/s plus about 90 s compile on the RTX PRO 6000, so 0.84 h per 10k-step model. Sampling is compiled. The budget uses the RTX PRO 6000 rates, the slowest GPU allowed. L40S is not timed, so the training and sampling jobs exclude it.
+Training runs at 3.45 steps/s plus about 90 s compile on the RTX PRO 6000, so about 0.2 h per 2k-step model with 20 validations. Sampling is compiled. Jobs request any GPU type (all fit the model); the budget uses the RTX PRO 6000 rates, and untimed types such as L40S may run slower.
 
 | Stage | Size | GPU-hours |
 |---|---|---|
 | Already spent | judge stage, dry run, step and compile checks | about 5 |
-| Flow training | 40 replicate models + 2 reference models, 10k steps each | about 35 |
+| Flow training | 40 replicate models + 2 reference models, 2k steps each (rev 9); the cancelled 10k run used about 4 | about 12 |
 | Moments and field check | 74 model-runs × 20 t × 182 images | about 0.2 |
 | Sampling | 40 models × 29 passes per step (all 8 methods) × 4 w × 1,500 samples × 100 steps × 0.242 ms | about 47 |
 | KID bootstraps, memorization, plots | | about 2 |
-| **Total** | | **about 89** |
+| **Total** | | **about 66** |
 
 **Revision 8.**
 - The first estimate, with 6 w, 2,000 samples, 100 eager steps and the 40 sampled models, was about 286 GPU-h.

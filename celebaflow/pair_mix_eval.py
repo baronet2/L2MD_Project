@@ -22,7 +22,7 @@ from celebaflow.sample import generate
 from celebaflow.unet import load_ema
 
 MIX = Path("results/celeba/mix")
-WS = [1, 2, 3, 4, 6, 8]
+WS = [1, 2, 4, 8]
 COLUMNS = ["model", "condition", "rep", "method", "lam", "w", "noise", "n", "kid", "kid_se", "hit", "hit_real", "nn_ratio"]
 AB = 3
 LAMBDA_MAX = 1.5
@@ -98,7 +98,8 @@ def main():
     ap.add_argument("--methods", help="comma-separated subset of METHODS")
     ap.add_argument("--ws", help="comma-separated subset of the weights")
     ap.add_argument("--n_tune", type=int, default=500)
-    ap.add_argument("--n_test", type=int, default=1500)
+    ap.add_argument("--n_test", type=int, default=1000)
+    ap.add_argument("--n_steps", type=int, default=50, help="Euler steps per sample")
     ap.add_argument("--out", help="output directory; default results/celeba/mix/eval/<model>")
     ap.add_argument("--moments", default=MIX / "moments", help="directory with Task 9's <condition>.json")
     ap.add_argument("--judge", help="judge name; default is the one in results/celeba/judges/selected.txt")
@@ -157,7 +158,7 @@ def main():
                 if (method, w, noise, sizes[noise]) in done:
                     continue
                 lam_fn = theory_sched if method == "theory_sched" else lam
-                samples = to_uint8(generate(mix_velocity(model, w, lam_fn), x0)).cpu()
+                samples = to_uint8(generate(mix_velocity(model, w, lam_fn), x0, n_steps=args.n_steps)).cpu()
                 feats = inc.features(samples)
                 probs = np.asarray(judge(samples))
                 tag = f"{method}_w{w:g}"

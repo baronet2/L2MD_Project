@@ -155,3 +155,10 @@ def test_load_cells_exact_duplicates_dropped(tmp_path):
     write_cells(tmp_path / "dir_a", 0.1)
     write_cells(tmp_path / "dir_b", 0.1)
     assert len(load_cells(tmp_path)) == 1
+
+
+def test_matched_hit_is_nan_when_kid_minimum_is_the_last_w():
+    # dry-run mix1.5 on dryA_r1: KID falls over the whole grid, so the rising branch is the last point alone
+    ws, kids, hits = np.array([1, 2, 4.0]), np.array([0.01653, 0.01128, 0.00996]), np.array([0.765, 0.93, 0.975])
+    assert rising_branch(ws, kids).tolist() == [False, False, True]
+    assert np.isnan(matched_hit(ws, kids, hits, 0.0073))

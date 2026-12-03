@@ -65,4 +65,4 @@ def test_done_cells_rejects_different_n(tmp_path):
     path.write_text("method,w,noise,n\nproduct,1.0,tune,50\n")
     assert done_cells(path, {"tune": 50, "test": 100}) == {("product", 1.0, "tune", 50)}
     with pytest.raises(ValueError, match="product"):
-        done_cells(path, {"tune": 500, "test": 1500})
+        done_cells(path, {"tune": 500, "test": 1000})

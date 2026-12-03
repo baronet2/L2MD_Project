@@ -49,6 +49,10 @@ def theory_lambdas(condition, rep, moments_dir=MIX / "moments"):
         print(f"no moments file {path}: skipping theory methods", flush=True)
         return None, None
     m = json.load(open(path))
+    # The per-replicate lists are indexed by position, so replicate ids must be exactly 1..R.
+    if m.get("reps") != list(range(1, len(m["lambda_star_loo"]) + 1)) or rep not in m["reps"]:
+        raise ValueError(f"{path}: replicates {m.get('reps')} are not 1..R (lists have "
+                         f"{len(m['lambda_star_loo'])} entries); rerun bias_variance with all replicates before sampling rep {rep}")
     const = None
     loo = m["lambda_star_loo"][rep - 1]
     if np.isfinite(loo):

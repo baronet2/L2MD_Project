@@ -4,7 +4,7 @@
                                    [--fig_dir figures/celeba/mix]
 
 Reads every eval/<model>/cells.csv (Task 10) and moments/<condition>.json (Task 9). Writes tests.json, csv
-tables and three figures to fig_dir. Missing conditions or theory cells are skipped and listed in tests.json.
+tables, the main-result grid (kid_hit_grid.csv) and figures to fig_dir. Missing conditions or theory cells are skipped and listed in tests.json.
 """
 import argparse
 import functools
@@ -23,26 +23,20 @@ from scipy.stats import rankdata
 
 from celebaflow.bias_variance import CONDITIONS, TS
 from celebaflow.fid import poly_kernel
-from celebaflow.independence_plots import BLUE, GRID, MUTED, ORANGE
+from celebaflow.independence_plots import AQUA, BLUE, GRID, MUTED, ORANGE
 
+WS_MAIN = [1, 2, 4, 8]
 CANDIDATES = {0.0: "product", 0.25: "mix0.25", 0.5: "mix0.5", 0.75: "mix0.75", 1.0: "joint", 1.5: "mix1.5"}
 LAMS = np.array(list(CANDIDATES))
 LAMBDA_MAX = 1.5
 EQUIVALENCE_WS = [1, 2, 4]
 EQUIVALENCE_MARGIN = 0.25
-EQUIVALENCE_NEEDED = 7
 KNOBS = {  # axis -> (knob value of each condition, predicted direction of lambda)
-    "m": ({"m_low": 25, "center": 100, "m_high": 300}, "greater"),
-    "n": ({"n_low": 1000, "center": 4000, "n_high": 12000}, "less"),
-    "kappa": ({"q_zero": 0.0, "center": 1.0, "q_high": 2.5}, "less"),
+    "m": ({"m_low": 250, "center": 500, "m_high": 1000}, "greater"),
+    "n": ({"n_low": 5000, "center": 10000, "n_high": 20000}, "less"),
 }
 PERM_SEED, BOOT_SEED, N_PERM = 0, 0, 10_000
-EQUIVALENCE_P_DEFINITION = (
-    f"p4 = min(1, {9 - EQUIVALENCE_NEEDED + 1}*p_({EQUIVALENCE_NEEDED})), where p_c is the share of bootstrap spreads "
-    f"(max - min of best lambda over w = {EQUIVALENCE_WS}) above {EQUIVALENCE_MARGIN} for condition c and p_({EQUIVALENCE_NEEDED}) "
-    f"is the {EQUIVALENCE_NEEDED}th-smallest p_c. Valid level-alpha test of '>= {EQUIVALENCE_NEEDED} of 9 conditions "
-    "equivalent' (Bonferroni over the 3 conditions allowed to fail). A condition with no data has no p_c."
-)
+EQUIVALENCE_SHARE = (7, 9)  # spec section 9: at least 7/9 of the conditions with data must pass, rounded up
 
 
 def best_lambda_kid(lams, kids):
@@ -255,8 +249,16 @@ def knob_test(models, values, alternative):
     return stats, n_excluded
 
 
+def equivalence_needed(n_evaluated):
+    """Conditions that must pass: ceil(7/9 * n_evaluated), which is 6 of 7."""
+    return -(-EQUIVALENCE_SHARE[0] * n_evaluated // EQUIVALENCE_SHARE[1])
+
+
 def equivalence_summary(boot_by_condition):
-    """Per-condition p_c and pass flags, the pass count, and the Bonferroni p over the 7th-smallest p_c."""
+    """Per-condition p_c and pass flags, the pass count, and the combined p = min(1, (n - k + 1) * p_(k)) with
+    n conditions evaluated and k = equivalence_needed(n). With 7 conditions that is min(1, 2 * p_(6)): p_c is
+    the share of bootstrap spreads (max - min of best lambda over w = 1, 2, 4) above the margin, and the p is a
+    valid level-alpha test of '>= k of n conditions equivalent' (Bonferroni over the n - k allowed to fail)."""
     per_condition = {}
     for c in CONDITIONS:
         boot = boot_by_condition.get(c)
@@ -266,12 +268,17 @@ def equivalence_summary(boot_by_condition):
         spread = boot.max(1) - boot.min(1)
         per_condition[c] = {"p": float((spread > EQUIVALENCE_MARGIN).mean()), "pass": equivalence_spread(boot)}
     ps = sorted(v["p"] for v in per_condition.values() if np.isfinite(v["p"]))
-    n_pass = sum(v["pass"] for v in per_condition.values())
+    n, n_pass = len(ps), sum(v["pass"] for v in per_condition.values())
+    k = equivalence_needed(n)
     return {
-        "n_pass": n_pass, "n_evaluated": len(ps), "pass_count_rule": n_pass >= EQUIVALENCE_NEEDED,
-        "p": min(1.0, (9 - EQUIVALENCE_NEEDED + 1) * ps[EQUIVALENCE_NEEDED - 1]) if len(ps) >= EQUIVALENCE_NEEDED else float("nan"),
-        "p_definition": EQUIVALENCE_P_DEFINITION, "per_condition": per_condition,
+        "n_pass": n_pass, "n_evaluated": n, "n_needed": k, "pass_count_rule": n > 0 and n_pass >= k,
+        "p": min(1.0, (n - k + 1) * ps[k - 1]) if n else float("nan"),
+        "p_definition": f"p = min(1, {n - k + 1}*p_({k})) over {n} conditions with data; p_c is the share of bootstrap "
+                        f"spreads above {EQUIVALENCE_MARGIN}, p_({k}) the {k}th-smallest p_c. Bonferroni over the "
+                        f"{n - k} conditions allowed to fail. A condition with no data has no p_c.",
+        "per_condition": per_condition,
     }
+
 
 
 def run_tests(conds, models, boot_by_condition):
@@ -425,7 +432,7 @@ def plot_lambda_star_t(conds, path):
 
 
 def plot_kid_vs_lambda(conds, models, path):
-    fig, axes = plt.subplots(3, 3, figsize=(9, 7.5), sharex=True)
+    fig, axes = plt.subplots(2, 4, figsize=(11, 5.5), sharex=True)
     grid = np.linspace(0, LAMBDA_MAX, 100)
     near = 0
     for ax, c in zip(axes.flat, CONDITIONS):
@@ -441,6 +448,7 @@ def plot_kid_vs_lambda(conds, models, path):
             if np.isfinite(row.lam_star):
                 ax.axvline(row.lam_star, color=ORANGE, lw=1, ls="--")
                 near += abs(row.lam_star - row.best_lambda) <= 0.25
+    axes.flat[-1].axis("off")
     for ax in axes[:, 0]:
         ax.set_ylabel("tune KID, w = 1")
     for ax in axes[-1]:
@@ -449,6 +457,79 @@ def plot_kid_vs_lambda(conds, models, path):
     caption = (f"Grey: single models; blue: replicate mean with its quadratic fit; solid line: best λ; "
                f"dashed orange: λ̂*. λ̂* lies within 0.25 of the best λ in {near} of {evaluated} conditions.")
     save_with_caption(fig, caption, path)
+
+
+# ---------------------------------------------------------------- main results: KID / hit grids and sample grids
+
+THEORY_METHODS = ["theory_const", "theory_sched"]
+W_COLORS = {1: BLUE, 2: AQUA, 4: ORANGE, 8: "#7a4fb5"}
+SAMPLE_GAP = 8  # white pixels between cells of the sample grid
+TILE_ROWS, TILE_COLS, IMG = 2, 4, 64  # each cell shows the same 8 test starting points as a 2 x 4 tile
+
+
+def kid_hit_grid(cells):
+    """Test-noise KID and hit rate per condition x method x w: mean and replicate SD over the models of the
+    condition, the mean bootstrap SE of KID, and the number of replicates."""
+    test = cells[(cells.noise == "test") & cells.method.isin(list(CANDIDATES.values()) + THEORY_METHODS)]
+    by = test.groupby(["condition", "method", "w"])
+    out = by.agg(lam=("lam", "mean"), kid_mean=("kid", "mean"), kid_sd=("kid", "std"), kid_se_mean=("kid_se", "mean"),
+                 hit_mean=("hit", "mean"), hit_sd=("hit", "std"), n_replicates=("model", "nunique")).reset_index()
+    out["condition"] = pd.Categorical(out.condition, CONDITIONS, ordered=True)
+    out["method"] = pd.Categorical(out.method, list(CANDIDATES.values()) + THEORY_METHODS, ordered=True)
+    return out.sort_values(["condition", "w", "method"]).reset_index(drop=True)
+
+
+def plot_metric_vs_lambda(grid, condition, metric, path):
+    """metric is 'kid' or 'hit'. One line per w over the six candidate lambdas; bars are replicate SD."""
+    rows = grid[(grid.condition == condition) & grid.method.isin(CANDIDATES.values())]
+    fig, ax = plt.subplots(figsize=(4.6, 3.6))
+    for w, r in rows.groupby("w"):
+        r = r.sort_values("lam")
+        ax.errorbar(r.lam, r[f"{metric}_mean"], yerr=r[f"{metric}_sd"].fillna(0), marker="o", ms=4, lw=1.4, capsize=2.5,
+                    color=W_COLORS.get(int(w), MUTED), label=f"w = {w:g}")
+    ax.set_xlabel("λ  (0 = product, 1 = joint)")
+    ax.set_ylabel("test KID (lower is better)" if metric == "kid" else "hit rate (share judged Blond male)")
+    if metric == "hit":
+        ax.set_ylim(0, 1)
+    ax.set_xticks(LAMS)
+    ax.grid(color=GRID, lw=0.6)
+    ax.legend(frameon=False, fontsize=8)
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)
+
+
+def sample_mosaic(samples_dir, methods=tuple(CANDIDATES.values()), ws=tuple(WS_MAIN), gap=SAMPLE_GAP):
+    """uint8 image: one row per method, one column per w, each cell the first 8 saved test samples as a 2 x 4
+    tile, cells separated by white gaps. Raises if a cell's file is missing."""
+    cell_h, cell_w = TILE_ROWS * IMG, TILE_COLS * IMG
+    canvas = np.full((len(methods) * cell_h + (len(methods) - 1) * gap, len(ws) * cell_w + (len(ws) - 1) * gap, 3), 255, np.uint8)
+    for i, method in enumerate(methods):
+        for j, w in enumerate(ws):
+            imgs = np.load(Path(samples_dir) / f"{method}_w{w:g}_test.npy")[:TILE_ROWS * TILE_COLS]
+            if imgs.shape != (TILE_ROWS * TILE_COLS, IMG, IMG, 3):
+                raise ValueError(f"{method} w={w:g}: expected 8 saved samples of 64x64x3, got {imgs.shape}")
+            tile = imgs.reshape(TILE_ROWS, TILE_COLS, IMG, IMG, 3).transpose(0, 2, 1, 3, 4).reshape(cell_h, cell_w, 3)
+            y, x = i * (cell_h + gap), j * (cell_w + gap)
+            canvas[y:y + cell_h, x:x + cell_w] = tile
+    return canvas
+
+
+def plot_sample_grid(samples_dir, path, methods=tuple(CANDIDATES.values()), ws=tuple(WS_MAIN)):
+    mosaic = sample_mosaic(samples_dir, methods, ws)
+    cell_h, cell_w = TILE_ROWS * IMG, TILE_COLS * IMG
+    fig, ax = plt.subplots(figsize=(mosaic.shape[1] / 150 + 0.8, mosaic.shape[0] / 150 + 0.5))
+    ax.imshow(mosaic, interpolation="nearest")
+    ax.set_xticks([j * (cell_w + SAMPLE_GAP) + cell_w / 2 for j in range(len(ws))], [f"w = {w:g}" for w in ws])
+    ax.set_yticks([i * (cell_h + SAMPLE_GAP) + cell_h / 2 for i in range(len(methods))],
+                  [f"λ = {lam:g}" for lam, m in CANDIDATES.items() if m in methods], rotation=90, va="center")
+    ax.xaxis.tick_top()
+    ax.tick_params(length=0, labelsize=10)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)
 
 
 # ---------------------------------------------------------------- CLI
@@ -526,6 +607,18 @@ def main():
         plot_kid_vs_lambda(conds, models, fig_dir / "kid_vs_lambda_w1.png")
     if conds.lam_star_t.notna().any():
         plot_lambda_star_t(conds, fig_dir / "lambda_star_t_profiles.png")
+
+    grid = kid_hit_grid(cells)
+    grid.to_csv(fig_dir / "kid_hit_grid.csv", index=False)
+    for c in grid.condition.dropna().unique():
+        for metric in ["kid", "hit"]:
+            plot_metric_vs_lambda(grid, c, metric, fig_dir / f"{metric}_vs_lambda_{c}.png")
+    for model in models.index:
+        samples_dir = Path(args.eval_root) / model / "samples"
+        try:
+            plot_sample_grid(samples_dir, fig_dir / f"samples_{model}.png")
+        except FileNotFoundError:
+            print(f"{model}: no complete sample set, skipping samples_{model}.png", flush=True)
     print(json.dumps(jsonable({k: tests[k] for k in ["primary", "primary_field", "n_excluded", "missing"]}), indent=1))
 
 

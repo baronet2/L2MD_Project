@@ -204,6 +204,7 @@ def run_condition(name, paths, f, images, x0, j_ref, dev, out_dir):
     b2, b2_sens = float(primary["b2"].sum()), float(sens["b2"].sum())
     result = {
         "condition": name, "R": R, "f": f,
+        "reps": [int(os.path.basename(os.path.dirname(p)).rsplit("_r", 1)[1]) for p in paths],  # index of the per-replicate lists
         "lambda_star": sums.lambda_star(),
         "lambda_star_loo": loo,
         "lambda_star_t": sums.lambda_star(per_t=True).tolist(),

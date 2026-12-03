@@ -52,7 +52,7 @@ def test_kid_full_unequal_sizes_matches_double_loop():
 
 
 def test_theory_lambdas_reads_the_given_moments_dir(tmp_path):
-    moments = {"lambda_star_loo": [0.3, 2.0], "lambda_star_t": [0.9] * 20,
+    moments = {"reps": [1, 2], "lambda_star_loo": [0.3, 2.0], "lambda_star_t": [0.9] * 20,
                "lambda_star_t_loo": [[0.4] * 20, [0.5] * 20]}
     (tmp_path / "center.json").write_text(json.dumps(moments))
     const, sched = theory_lambdas("center", 2, tmp_path)
@@ -86,3 +86,14 @@ def test_save_cell_samples_shape_and_dtype(tmp_path):
 def test_save_samples_is_off_by_default():
     assert parse_args(["--model", "center_r1"]).save_samples == 0
     assert parse_args(["--model", "center_r1", "--save_samples", "16"]).save_samples == 16
+
+
+def test_theory_lambdas_fails_when_replicates_are_not_1_to_R(tmp_path):
+    moments = {"reps": [1, 3], "lambda_star_loo": [0.3, 0.4], "lambda_star_t": [0.9] * 20,
+               "lambda_star_t_loo": [[0.4] * 20, [0.5] * 20]}
+    (tmp_path / "center.json").write_text(json.dumps(moments))
+    with pytest.raises(ValueError, match="not 1..R"):
+        theory_lambdas("center", 3, tmp_path)
+    (tmp_path / "center.json").write_text(json.dumps({k: v for k, v in moments.items() if k != "reps"}))
+    with pytest.raises(ValueError, match="not 1..R"):  # moments written before reps were recorded
+        theory_lambdas("center", 1, tmp_path)

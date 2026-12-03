@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from celebaflow.fid import kid_full
-from celebaflow.mix_plots import (CONDITIONS, LAMS, best_lambda_kid, boot_best_lambda, equivalence_spread, holm,
+from celebaflow.mix_plots import (CANDIDATES, CONDITIONS, LAMS, best_lambda_kid, boot_best_lambda, equivalence_spread, holm,
                                   matched_hit, paired_boot_ci, rising_branch, run_tests, spearman_perm)
 
 
@@ -42,14 +42,14 @@ def test_holm():
 
 
 def test_nan_units_counted():
-    best = np.linspace(0.1, 1.3, 9)
+    best = np.linspace(0.1, 1.3, len(CONDITIONS))
     lam_star = best + 0.05
     lam_star[3] = np.nan
     conds = pd.DataFrame({"best_lambda": best, "lam_star": lam_star, "se_jack": 0.1, "lambda_field": np.nan},
                          index=CONDITIONS)
     models = pd.DataFrame({"condition": CONDITIONS * 2, "best_lambda": np.tile(best, 2)})
     tests = run_tests(conds, models, {})
-    assert tests["primary"]["n"] == 8
+    assert tests["primary"]["n"] == len(CONDITIONS) - 1
     assert tests["n_excluded"]["primary"] == 1
 
 
@@ -116,6 +116,7 @@ def test_cli_runs_with_missing_conditions(tmp_path, monkeypatch):
     assert "center" not in tests["missing"]["equivalence_skipped"] and "m_low" in tests["missing"]["equivalence_skipped"]
     assert tests["practical"]["theory_const"]["kid_w1"]["n"] == 3
     assert (fig_dir / "kid_vs_lambda_w1.png").exists()
+    assert (fig_dir / "kid_hit_grid.csv").exists() and (fig_dir / "hit_vs_lambda_m_low.png").exists()
 
 
 def boots_with_p(p_by_condition, n_boot=100):
@@ -128,12 +129,30 @@ def boots_with_p(p_by_condition, n_boot=100):
     return out
 
 
-def test_equivalence_p_is_bonferroni_over_three_failures():
+def test_equivalence_p_is_bonferroni_over_one_failure_of_seven():
     from celebaflow.mix_plots import equivalence_summary
-    s = equivalence_summary(boots_with_p([0] * 6 + [0.02, 0.5, 0.6]))
-    assert s["p"] == pytest.approx(0.06)
-    assert s["n_pass"] == 7 and s["pass_count_rule"]
-    assert "3" in s["p_definition"] and "Bonferroni" in s["p_definition"]
+    assert len(CONDITIONS) == 7
+    s = equivalence_summary(boots_with_p([0] * 5 + [0.02, 0.5]))
+    assert s["n_needed"] == 6 and s["n_pass"] == 6 and s["pass_count_rule"]
+    assert s["p"] == pytest.approx(0.04)  # 2 * p_(6)
+    assert "Bonferroni" in s["p_definition"]
+    failing = equivalence_summary(boots_with_p([0] * 4 + [0.5, 0.6, 0.7]))
+    assert failing["n_pass"] == 4 and not failing["pass_count_rule"]
+    assert failing["p"] == pytest.approx(1.0)  # 2 * 0.6, capped at 1
+
+
+def test_equivalence_needed_scales_with_conditions_that_have_data():
+    from celebaflow.mix_plots import equivalence_needed, equivalence_summary
+    assert [equivalence_needed(n) for n in (1, 3, 7, 9)] == [1, 3, 6, 7]
+    s = equivalence_summary({c: b for c, b in boots_with_p([0.01] * 7).items() if c in CONDITIONS[:3]})
+    assert (s["n_evaluated"], s["n_needed"]) == (3, 3) and s["p"] == pytest.approx(0.01)
+
+
+def test_knobs_have_no_kappa_axis():
+    from celebaflow.mix_plots import KNOBS
+    assert list(KNOBS) == ["m", "n"]
+    assert all(c in CONDITIONS for values, _ in KNOBS.values() for c in values)
+
 
 
 def write_cells(path, kid):
@@ -162,3 +181,78 @@ def test_matched_hit_is_nan_when_kid_minimum_is_the_last_w():
     ws, kids, hits = np.array([1, 2, 4.0]), np.array([0.01653, 0.01128, 0.00996]), np.array([0.765, 0.93, 0.975])
     assert rising_branch(ws, kids).tolist() == [False, False, True]
     assert np.isnan(matched_hit(ws, kids, hits, 0.0073))
+
+
+def synthetic_cells(reps=(1, 2, 3)):
+    rows = []
+    for condition in ["center", "m_low"]:
+        for rep in reps:
+            for method, lam in {**{v: k for k, v in CANDIDATES.items()}, "theory_const": 0.6}.items():
+                for w in [1, 2, 4, 8]:
+                    for noise in ["tune", "test"]:
+                        rows.append(dict(model=f"{condition}_r{rep}", condition=condition, rep=rep, method=method, lam=lam,
+                                         w=w, noise=noise, n=10, kid=lam + w + rep / 10, kid_se=0.01 * rep,
+                                         hit=0.1 * rep, hit_real=0.5, nn_ratio=np.nan))
+    return pd.DataFrame(rows)
+
+
+def test_kid_hit_grid_aggregates_over_replicates():
+    from celebaflow.mix_plots import kid_hit_grid
+    grid = kid_hit_grid(synthetic_cells())
+    assert len(grid) == 2 * 4 * 7  # condition x w x (six lambdas + theory_const)
+    r = grid[(grid.condition == "center") & (grid.method == "mix0.5") & (grid.w == 4)].iloc[0]
+    assert r.kid_mean == pytest.approx(0.5 + 4 + 0.2)  # rep offsets 0.1, 0.2, 0.3
+    assert r.kid_sd == pytest.approx(0.1)  # sample SD of the three replicates
+    assert r.kid_se_mean == pytest.approx(0.02)
+    assert r.hit_mean == pytest.approx(0.2) and r.hit_sd == pytest.approx(0.1)
+    assert r.n_replicates == 3 and r.lam == 0.5
+
+
+def test_kid_hit_grid_uses_test_noise_only():
+    from celebaflow.mix_plots import kid_hit_grid
+    cells = synthetic_cells()
+    cells.loc[cells.noise == "tune", "kid"] = 1e6
+    assert kid_hit_grid(cells).kid_mean.max() < 100
+
+
+def test_metric_figures_are_written(tmp_path):
+    from celebaflow.mix_plots import kid_hit_grid, plot_metric_vs_lambda
+    grid = kid_hit_grid(synthetic_cells())
+    for metric in ["kid", "hit"]:
+        plot_metric_vs_lambda(grid, "center", metric, tmp_path / f"{metric}.png")
+        assert (tmp_path / f"{metric}.png").stat().st_size > 0
+
+
+def fake_samples(directory, fill):
+    directory.mkdir(parents=True)
+    for method in CANDIDATES.values():
+        for w in [1, 2, 4, 8]:
+            np.save(directory / f"{method}_w{w}_test.npy", np.stack([fill(method, w, k) for k in range(8)]))
+
+
+def test_sample_mosaic_layout(tmp_path):
+    from celebaflow.mix_plots import SAMPLE_GAP, sample_mosaic
+    value = lambda method, w, k: np.full((64, 64, 3), 10 * list(CANDIDATES.values()).index(method) + [1, 2, 4, 8].index(w) + 1 + 100 * (k == 5), np.uint8)
+    fake_samples(tmp_path / "s", value)
+    m = sample_mosaic(tmp_path / "s")
+    assert m.shape == (6 * 128 + 5 * SAMPLE_GAP, 4 * 256 + 3 * SAMPLE_GAP, 3)
+    assert (m[128:128 + SAMPLE_GAP] == 255).all() and (m[:, 256:256 + SAMPLE_GAP] == 255).all()  # gaps
+    # row 2 (mix0.5), column 3 (w = 4): its sample 0 is the tile's top-left, sample 5 is row 1, column 1
+    y, x = 2 * (128 + SAMPLE_GAP), 2 * (256 + SAMPLE_GAP)
+    assert (m[y:y + 64, x:x + 64] == 23).all()
+    assert (m[y + 64:y + 128, x + 64:x + 128] == 123).all()
+
+
+def test_sample_mosaic_rejects_wrong_sample_count(tmp_path):
+    from celebaflow.mix_plots import sample_mosaic
+    fake_samples(tmp_path / "s", lambda method, w, k: np.zeros((64, 64, 3), np.uint8))
+    np.save(tmp_path / "s" / "joint_w4_test.npy", np.zeros((3, 64, 64, 3), np.uint8))
+    with pytest.raises(ValueError, match="joint"):
+        sample_mosaic(tmp_path / "s")
+
+
+def test_sample_grid_figure_is_written(tmp_path):
+    from celebaflow.mix_plots import plot_sample_grid
+    fake_samples(tmp_path / "s", lambda method, w, k: np.full((64, 64, 3), 7 * k, np.uint8))
+    plot_sample_grid(tmp_path / "s", tmp_path / "grid.png")
+    assert (tmp_path / "grid.png").stat().st_size > 0

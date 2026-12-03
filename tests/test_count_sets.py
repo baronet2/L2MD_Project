@@ -57,3 +57,11 @@ def test_kappa_zero_and_high():
 def test_pool_shortfall_raises():
     with pytest.raises(ValueError, match=r"1600.*1387"):
         joint_sets(np.arange(1387), 400, 4, 0)
+
+
+@pytest.mark.parametrize("cond_name,position", [("center", 0), ("n_high", 4), ("q_high", 8)])
+def test_uncond_is_exact_stratified_sample(cond_name, position):
+    roles = make(cond_name, position=position)
+    assert np.bincount(CELLS[roles["uncond"]], minlength=4).tolist() == [7041, 2249, 6574, 136]
+    everything = np.concatenate(list(roles.values()))
+    assert len(np.unique(everything)) == len(everything)

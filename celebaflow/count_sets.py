@@ -39,16 +39,26 @@ def joint_sets(ab_idx, m, reps, seed):
     return [perm[r * m:(r + 1) * m] for r in range(reps)]
 
 
+def uncond_counts(cells, train_idx):
+    """Per-cell sizes of the unconditional role: natural train shares of N_UNCOND, the rounding remainder going to the largest cell."""
+    natural = np.bincount(cells[train_idx], minlength=4)
+    counts = np.round(N_UNCOND * natural / natural.sum()).astype(int)
+    counts[natural.argmax()] += N_UNCOND - counts.sum()
+    return counts
+
+
 def build_set(cells, train_idx, cond, joint, rng):
     """Draw the single-label and unconditional roles around a given joint set.
 
-    The unconditional role is drawn uniformly from the eligible train images (all train images minus the
-    other roles), which gives the natural train cell proportions in expectation.
+    The unconditional role is an exact stratified sample at natural train cell proportions, drawn from the
+    images not already in this set's other roles.
     """
     eligible = {c: train_idx[cells[train_idx] == c] for c in range(4)}
     eligible[3] = np.setdiff1d(eligible[3], joint)
 
     def take(cell, n):
+        if n > len(eligible[cell]):
+            raise ValueError(f"cell {cell}: need {n} images, only {len(eligible[cell])} left")
         picked = rng.choice(eligible[cell], n, replace=False)
         eligible[cell] = np.setdiff1d(eligible[cell], picked)
         return picked
@@ -57,8 +67,7 @@ def build_set(cells, train_idx, cond, joint, rng):
     ab_b = round(cond["kappa"] * Q_B * cond["n_B"])
     a_only = np.concatenate([take(3, ab_a), take(1, cond["n_A"] - ab_a)])
     b_only = np.concatenate([take(3, ab_b), take(2, cond["n_B"] - ab_b)])
-    rest = np.concatenate([eligible[c] for c in range(4)])
-    uncond = rng.choice(rest, N_UNCOND, replace=False)
+    uncond = np.concatenate([take(c, n) for c, n in enumerate(uncond_counts(cells, train_idx))])
     return {"joint": joint, "a_only": a_only, "b_only": b_only, "uncond": uncond}
 
 

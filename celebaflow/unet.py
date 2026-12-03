@@ -55,13 +55,18 @@ class Attention(nn.Module):
 
 
 class UNet(nn.Module):
-    def __init__(self, n_labels=0, ch=128, mult=(1, 2, 2, 2), n_res=2, attn_res=(16,), dropout=0.1, res=64):
+    def __init__(self, n_labels=0, n_states=0, ch=128, mult=(1, 2, 2, 2), n_res=2, attn_res=(16,), dropout=0.1,
+                 res=64):
         super().__init__()
-        self.n_labels, emb_dim = n_labels, 4 * ch
+        self.n_labels, self.n_states, emb_dim = n_labels, n_states, 4 * ch
         self.temb = nn.Sequential(nn.Linear(ch, emb_dim), nn.SiLU(), nn.Linear(emb_dim, emb_dim))
         self.ch = ch
         if n_labels:
             self.yemb = nn.Linear(n_labels, emb_dim, bias=False)
+            nn.init.zeros_(self.yemb.weight)
+        elif n_states:
+            # one free vector per state, so AB is not forced to equal A + B
+            self.yemb = nn.Embedding(n_states, emb_dim)
             nn.init.zeros_(self.yemb.weight)
         self.inp = nn.Conv2d(3, ch, 3, padding=1)
         self.down, chans, c, r = nn.ModuleList(), [ch], ch, res
@@ -102,6 +107,8 @@ class UNet(nn.Module):
             if y.dim() == 1:
                 y = y.expand(x.shape[0], -1)
             emb = emb + self.yemb(y.to(emb.dtype))
+        elif self.n_states:
+            emb = emb + self.yemb(y)
         h, hs = self.inp(x), []
         hs.append(h)
         for blk in self.down:
@@ -126,6 +133,8 @@ def load_ema(path, dev="cuda"):
     """The EMA weights of a training checkpoint, as an eval-mode UNet, plus the checkpoint dict."""
     ck = torch.load(path, map_location=dev)
     a = ck["args"]
-    model = UNet(2 if a.get("pair") else 80 if a.get("design") else 0, ch=a["ch"], dropout=a["dropout"]).to(dev)
+    n_states = 4 if a.get("sets") else 0
+    n_labels = 2 if a.get("pair") else 80 if a.get("design") else 0
+    model = UNet(n_labels, n_states, ch=a["ch"], dropout=a["dropout"]).to(dev)
     model.load_state_dict(ck["ema"])
     return model.eval(), ck

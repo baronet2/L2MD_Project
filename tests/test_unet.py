@@ -48,7 +48,7 @@ def test_state_embedding_has_own_vector_for_ab():
 
 
 def test_load_ema_old_and_new(tmp_path):
-    for args, kind in [({"pair": "blond_male"}, UNet(2, ch=32)), ({"sets": "x.npz"}, UNet(n_states=4, ch=32))]:
+    for args, kind in [({"pair": "blond_male"}, UNet(2, ch=32)), ({"pool": "x.npz"}, UNet(n_states=4, ch=32))]:
         torch.save({"ema": kind.state_dict(), "step": 1, "args": {**args, "ch": 32, "dropout": 0.1}}, tmp_path / "ck.pt")
         loaded, _ = load_ema(tmp_path / "ck.pt", dev="cpu")
         assert (loaded.n_labels, loaded.n_states) == (kind.n_labels, kind.n_states)

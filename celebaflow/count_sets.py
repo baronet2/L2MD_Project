@@ -1,6 +1,7 @@
-"""Exact-count training sets for the guidance-mixing experiment (spec section 5).
+"""Training pools for the guidance-mixing experiment (spec section 5, revision 10).
 
-Cells: cell = 1*A + 2*B (0 neither, 1 A only, 2 B only, 3 AB). Every image is in at most one role of a set.
+Cells: cell = 1*A + 2*B (0 neither, 1 A only, 2 B only, 3 AB). A pool holds image indices of the four cells;
+labels are drawn per draw during training (train_flow.STATE_PROBS), not stored here.
 """
 import csv
 from pathlib import Path
@@ -8,67 +9,37 @@ from pathlib import Path
 import numpy as np
 
 from celebaflow.judge import cells_of
+from celebaflow.train_flow import CELL_WEIGHT, STATE_PROBS
 
 SETS = Path("results/celeba/mix/sets")
 DATA = Path("data/celeba/celeba64.npz")
-Q_A, Q_B = 0.0572, 0.0203
-N_UNCOND = 16000
+N_NEITHER = 60000
+STEPS, BATCH = 20000, 256  # for the views-per-image column
+CELLS = ("ab", "a_only", "b_only", "neither")  # cell numbers 3, 1, 2, 0
 
-_CENTER = {"m": 100, "n_A": 4000, "n_B": 4000, "kappa": 1}
-CONDITIONS = {
-    "center": dict(_CENTER),
-    "m_low": {**_CENTER, "m": 25},
-    "m_high": {**_CENTER, "m": 300},
-    "n_low": {**_CENTER, "n_A": 1000, "n_B": 1000},
-    "n_high": {**_CENTER, "n_A": 12000, "n_B": 12000},
-    "A_scarce": {**_CENTER, "n_A": 1000, "n_B": 12000},
-    "B_scarce": {**_CENTER, "n_A": 12000, "n_B": 1000},
-    "q_zero": {**_CENTER, "kappa": 0},
-    "q_high": {**_CENTER, "kappa": 2.5},
+CONDITIONS = {  # condition -> (m, n_A, n_B)
+    "center": (500, 10000, 10000),
+    "m_low": (250, 10000, 10000),
+    "m_high": (1000, 10000, 10000),
+    "n_low": (500, 5000, 5000),
+    "n_high": (500, 20000, 20000),
+    "A_scarce": (500, 5000, 20000),
+    "B_scarce": (500, 20000, 5000),
 }
-for _name, _cond in CONDITIONS.items():
-    _cond["reps"] = 8 if _name == "center" else 4
-REF = {"m": 900, "n_A": 4000, "n_B": 4000, "kappa": 1, "reps": 2}
+REPS = 3
+N_BLOND_MEN = 1387  # all of them, in the reference pools
+REFS = {"ref_r1": 2001, "ref_r2": 2002}
 
 
-def joint_sets(ab_idx, m, reps, seed):
-    """Disjoint slices of one permutation of the AB images."""
-    if m * reps > len(ab_idx):
-        raise ValueError(f"need {m * reps} AB images for {reps} joint sets of {m}, only {len(ab_idx)} available")
-    perm = np.random.default_rng(seed).permutation(ab_idx)
-    return [perm[r * m:(r + 1) * m] for r in range(reps)]
-
-
-def uncond_counts(cells, train_idx):
-    """Per-cell sizes of the unconditional role: natural train shares of N_UNCOND, the rounding remainder going to the largest cell."""
-    natural = np.bincount(cells[train_idx], minlength=4)
-    counts = np.round(N_UNCOND * natural / natural.sum()).astype(int)
-    counts[natural.argmax()] += N_UNCOND - counts.sum()
-    return counts
-
-
-def build_set(cells, train_idx, cond, joint, rng):
-    """Draw the single-label and unconditional roles around a given joint set.
-
-    The unconditional role is an exact stratified sample at natural train cell proportions, drawn from the
-    images not already in this set's other roles.
-    """
-    eligible = {c: train_idx[cells[train_idx] == c] for c in range(4)}
-    eligible[3] = np.setdiff1d(eligible[3], joint)
-
-    def take(cell, n):
-        if n > len(eligible[cell]):
-            raise ValueError(f"cell {cell}: need {n} images, only {len(eligible[cell])} left")
-        picked = rng.choice(eligible[cell], n, replace=False)
-        eligible[cell] = np.setdiff1d(eligible[cell], picked)
-        return picked
-
-    ab_a = round(cond["kappa"] * Q_A * cond["n_A"])
-    ab_b = round(cond["kappa"] * Q_B * cond["n_B"])
-    a_only = np.concatenate([take(3, ab_a), take(1, cond["n_A"] - ab_a)])
-    b_only = np.concatenate([take(3, ab_b), take(2, cond["n_B"] - ab_b)])
-    uncond = np.concatenate([take(c, n) for c, n in enumerate(uncond_counts(cells, train_idx))])
-    return {"joint": joint, "a_only": a_only, "b_only": b_only, "uncond": uncond}
+def build_pool(cells, train_idx, m, n_A, n_B, rng):
+    """Each cell drawn without replacement from the train images of that cell."""
+    pool = {}
+    for name, cell, n in (("ab", 3, m), ("a_only", 1, n_A), ("b_only", 2, n_B), ("neither", 0, N_NEITHER)):
+        eligible = train_idx[cells[train_idx] == cell]
+        if n > len(eligible):
+            raise ValueError(f"{name}: need {n} images, only {len(eligible)} in the train split")
+        pool[name] = rng.choice(eligible, n, replace=False)
+    return pool
 
 
 def build_val(cells, val_idx, rng):
@@ -81,52 +52,52 @@ def build_val(cells, val_idx, rng):
             "uncond": rng.choice(val_idx, 2000, replace=False)}
 
 
-def task_names():
-    names = [f"{name}_r{rep}" for name, cond in CONDITIONS.items() for rep in range(1, cond["reps"] + 1)]
-    return names + [f"ref_r{rep}" for rep in range(1, REF["reps"] + 1)]
+def expected_exposure(m, n_A, n_B, n_neither):
+    """Expected state shares per batch, AB draws per batch, and views per image over STEPS steps."""
+    n = dict(zip(CELLS, (m, n_A, n_B, n_neither)))
+    total = sum(CELL_WEIGHT[c] * n[c] for c in CELLS)
+    share = {c: CELL_WEIGHT[c] * n[c] / total for c in CELLS}
+    state = {s: sum(share[c] * STATE_PROBS[c][i] for c in CELLS) for i, s in enumerate(("null", "A", "B", "AB"))}
+    views = STEPS * BATCH / total
+    return {"share_null": state["null"], "share_A": state["A"], "share_B": state["B"],
+            "ab_per_batch": BATCH * state["AB"],
+            "views_ab": views * CELL_WEIGHT["ab"], "views_single": views * CELL_WEIGHT["a_only"],
+            "views_neither": views * CELL_WEIGHT["neither"]}
 
 
-def summary_row(name, cells, roles):
-    condition, _, rep = name.rpartition("_r") if name != "val" else ("val", "", "")
-    row = {"condition": condition, "rep": rep}
-    for role, idx in roles.items():
-        row[f"n_{role}"] = len(idx)
-        row[f"ab_{role}"] = int((cells[idx] == 3).sum())
-    return row
+def summary_row(name, pool):
+    n = {c: len(pool[c]) for c in CELLS}
+    return {"pool": name, **{f"n_{c}": n[c] for c in CELLS}, **expected_exposure(n["ab"], n["a_only"], n["b_only"], n["neither"])}
 
 
-def save_set(path, roles, cond_name, rep, cond):
-    np.savez(path, **roles, condition=cond_name, rep=rep,
-             m=cond["m"], n_A=cond["n_A"], n_B=cond["n_B"], kappa=cond["kappa"])
+def save_pool(path, pool, condition, rep, m, n_A, n_B):
+    np.savez(path, **pool, condition=condition, rep=rep, m=m, n_A=n_A, n_B=n_B, n_neither=N_NEITHER)
 
 
 def main():
-    attrs_split = np.load(DATA)
-    cells = cells_of(attrs_split["attrs"])
-    split = attrs_split["split"]
-    train_idx, val_idx = np.where(split == 0)[0], np.where(split == 1)[0]
-    ab_idx = train_idx[cells[train_idx] == 3]
+    data = np.load(DATA)
+    cells = cells_of(data["attrs"])
+    train_idx, val_idx = np.where(data["split"] == 0)[0], np.where(data["split"] == 1)[0]
     SETS.mkdir(parents=True, exist_ok=True)
-    rows = []
+    names, rows = [], []
 
-    for position, (name, cond) in enumerate(CONDITIONS.items()):
-        joints = joint_sets(ab_idx, cond["m"], cond["reps"], seed=1000 + position)
-        for rep in range(1, cond["reps"] + 1):
-            roles = build_set(cells, train_idx, cond, joints[rep - 1], np.random.default_rng(rep))
-            save_set(SETS / f"{name}_r{rep}.npz", roles, name, rep, cond)
-            rows.append(summary_row(f"{name}_r{rep}", cells, roles))
+    for position, (condition, (m, n_A, n_B)) in enumerate(CONDITIONS.items()):
+        for rep in range(1, REPS + 1):
+            pool = build_pool(cells, train_idx, m, n_A, n_B, np.random.default_rng(1000 * position + rep))
+            name = f"{condition}_r{rep}"
+            save_pool(SETS / f"{name}.npz", pool, condition, rep, m, n_A, n_B)
+            names.append(name)
+            rows.append(summary_row(name, pool))
 
-    for rep in range(1, REF["reps"] + 1):
-        joint = joint_sets(ab_idx, REF["m"], 1, seed=2000 + rep)[0]
-        roles = build_set(cells, train_idx, REF, joint, np.random.default_rng(100 + rep))
-        save_set(SETS / f"ref_r{rep}.npz", roles, "ref", rep, REF)
-        rows.append(summary_row(f"ref_r{rep}", cells, roles))
+    _, n_A, n_B = CONDITIONS["center"]
+    for rep, (name, seed) in enumerate(REFS.items(), start=1):
+        pool = build_pool(cells, train_idx, N_BLOND_MEN, n_A, n_B, np.random.default_rng(seed))
+        save_pool(SETS / f"{name}.npz", pool, "ref", rep, N_BLOND_MEN, n_A, n_B)
+        names.append(name)
+        rows.append(summary_row(name, pool))
 
-    val = build_val(cells, val_idx, np.random.default_rng(0))
-    np.savez(SETS / "val.npz", **val)
-    rows.append(summary_row("val", cells, val))
-
-    (SETS / "tasks.txt").write_text("\n".join(task_names()) + "\n")
+    np.savez(SETS / "val.npz", **build_val(cells, val_idx, np.random.default_rng(0)))
+    (SETS / "tasks.txt").write_text("\n".join(names) + "\n")
     with open(SETS / "summary.csv", "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0]))
         writer.writeheader()

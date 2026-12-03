@@ -1,67 +1,69 @@
 import numpy as np
 import pytest
+import torch
 
-from celebaflow.count_sets import CONDITIONS, build_set, joint_sets
+from celebaflow import count_sets
+from celebaflow.count_sets import CELLS, CONDITIONS, build_pool, expected_exposure
+from celebaflow.train_flow import CELL_WEIGHT, STATE_PROBS, pool_batch
 
 # cell counts 0/1/2/3 of the real train split
-CELLS = np.repeat([0, 1, 2, 3], [71629, 22880, 66874, 1387])
-TRAIN_IDX = np.arange(len(CELLS))
-AB_IDX = np.where(CELLS == 3)[0]
+CELL_OF = np.repeat([0, 1, 2, 3], [71629, 22880, 66874, 1387])
+TRAIN_IDX = np.arange(len(CELL_OF))
+CELL_NUMBER = {"ab": 3, "a_only": 1, "b_only": 2, "neither": 0}
 
 
-def make(cond_name, rep=1, position=0, reps=4):
-    cond = CONDITIONS[cond_name]
-    joint = joint_sets(AB_IDX, cond["m"], reps, 1000 + position)[rep - 1]
-    return build_set(CELLS, TRAIN_IDX, cond, joint, np.random.default_rng(rep))
+def make(condition, rep=1, position=0):
+    m, n_A, n_B = CONDITIONS[condition]
+    return build_pool(CELL_OF, TRAIN_IDX, m, n_A, n_B, np.random.default_rng(1000 * position + rep))
 
 
-def n_ab(idx):
-    return int((CELLS[idx] == 3).sum())
-
-
-def test_role_sizes_and_composition():
-    roles = make("center")
-    assert [len(roles[k]) for k in ("joint", "a_only", "b_only", "uncond")] == [100, 4000, 4000, 16000]
-    assert n_ab(roles["a_only"]) == 229
-    assert n_ab(roles["b_only"]) == 81
-    assert (CELLS[roles["a_only"]] == 1).sum() == 4000 - 229
-    assert (CELLS[roles["b_only"]] == 2).sum() == 4000 - 81
-
-
-def test_roles_disjoint_within_set():
-    roles = make("n_high")
-    everything = np.concatenate(list(roles.values()))
+@pytest.mark.parametrize("condition,position", [("center", 0), ("n_high", 4), ("B_scarce", 6)])
+def test_pool_counts_cells_and_no_duplicates(condition, position):
+    pool = make(condition, position=position)
+    m, n_A, n_B = CONDITIONS[condition]
+    assert [len(pool[c]) for c in CELLS] == [m, n_A, n_B, count_sets.N_NEITHER]
+    for c in CELLS:
+        assert (CELL_OF[pool[c]] == CELL_NUMBER[c]).all()
+    everything = np.concatenate(list(pool.values()))
     assert len(np.unique(everything)) == len(everything)
 
 
-def test_joint_sets_disjoint_across_reps():
-    cond = CONDITIONS["m_high"]
-    joints = joint_sets(AB_IDX, cond["m"], 4, 1000 + 2)
-    assert [len(j) for j in joints] == [300] * 4
-    for i in range(4):
-        for j in range(i + 1, 4):
-            assert len(np.intersect1d(joints[i], joints[j])) == 0
-    for rep in range(1, 5):
-        roles = make("m_high", rep=rep, position=2)
-        others = np.concatenate([roles["a_only"], roles["b_only"], roles["uncond"]])
-        assert len(np.intersect1d(others, roles["joint"])) == 0
-
-
-def test_kappa_zero_and_high():
-    zero = make("q_zero", position=7)
-    assert n_ab(zero["a_only"]) == 0 and n_ab(zero["b_only"]) == 0
-    high = make("q_high", position=8)
-    assert n_ab(high["a_only"]) == 572 and n_ab(high["b_only"]) == 203
+def test_replicates_differ():
+    assert not np.array_equal(make("center", rep=1)["ab"], make("center", rep=2)["ab"])
 
 
 def test_pool_shortfall_raises():
-    with pytest.raises(ValueError, match=r"1600.*1387"):
-        joint_sets(np.arange(1387), 400, 4, 0)
+    with pytest.raises(ValueError, match="ab: need 2000"):
+        build_pool(CELL_OF, TRAIN_IDX, 2000, 10, 10, np.random.default_rng(0))
 
 
-@pytest.mark.parametrize("cond_name,position", [("center", 0), ("n_high", 4), ("q_high", 8)])
-def test_uncond_is_exact_stratified_sample(cond_name, position):
-    roles = make(cond_name, position=position)
-    assert np.bincount(CELLS[roles["uncond"]], minlength=4).tolist() == [7041, 2249, 6574, 136]
-    everything = np.concatenate(list(roles.values()))
-    assert len(np.unique(everything)) == len(everything)
+def test_expected_exposure_matches_spec_table():
+    # spec section 5: null %, A %, B %, AB per batch, views per AB / single-label / neither image
+    table = {"center": (29.6, 34.4, 34.4, 4.2, 559, 186, 19), "n_low": (40.9, 28.3, 28.3, 6.6, 878, 293, 29),
+             "m_low": (30.2, 34.5, 34.5, 2.2, 574, 191, 19), "A_scarce": (26.6, 15.2, 56.8, 3.5, 473, 158, 16)}
+    for condition, (null, a, b, ab, v_ab, v_single, v_neither) in table.items():
+        e = expected_exposure(*CONDITIONS[condition], count_sets.N_NEITHER)
+        assert 100 * e["share_null"] == pytest.approx(null, abs=0.1)
+        assert 100 * e["share_A"] == pytest.approx(a, abs=0.1)
+        assert 100 * e["share_B"] == pytest.approx(b, abs=0.1)
+        assert e["ab_per_batch"] == pytest.approx(ab, abs=0.05)
+        assert e["views_ab"] == pytest.approx(v_ab, abs=1)
+        assert e["views_single"] == pytest.approx(v_single, abs=1)
+        assert e["views_neither"] == pytest.approx(v_neither, abs=1)
+
+
+def test_sampler_matches_cell_and_state_targets():
+    pool = {c: torch.from_numpy(a) for c, a in make("center").items()}
+    n = 200_000
+    idx, state = pool_batch(pool, n, torch.Generator().manual_seed(0))
+    cell = torch.from_numpy(CELL_OF)[idx]
+    n_img = {c: len(pool[c]) for c in CELLS}
+    total = sum(CELL_WEIGHT[c] * n_img[c] for c in CELLS)
+    for c in CELLS:
+        in_cell = cell == CELL_NUMBER[c]
+        p = CELL_WEIGHT[c] * n_img[c] / total
+        assert abs(in_cell.float().mean() - p) < 3 * np.sqrt(p * (1 - p) / n)
+        n_c = int(in_cell.sum())
+        for s, p_s in enumerate(STATE_PROBS[c]):
+            freq = (state[in_cell] == s).float().mean()
+            assert abs(freq - p_s) < 3 * np.sqrt(p_s * (1 - p_s) / n_c) + 1e-9

@@ -62,13 +62,13 @@ fi
 if runs train; then
     nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -l 1 > $DRY/logs/train_mem.csv &
     mem_pid=$!
-    timed train python -u -m celebaflow.train_flow --sets results/celeba/mix/sets/center_r1.npz --out $DRY/train_smoke \
+    timed train python -u -m celebaflow.train_flow --pool results/celeba/mix/sets/center_r1.npz --out $DRY/train_smoke \
         --init results/celeba/flow/uncond/ckpt.pt --steps 300 --lr 1e-4 --warmup 1000 --ema 0.999 \
         --seed 1 --compile --val_every 100 --log_every 100
     kill $mem_pid
     python -c "
 from celebaflow.unet import load_ema
-model, ck = load_ema('$DRY/train_smoke/best.pt')
-print('best.pt loads, n_states =', model.n_states, 'step', ck['step'])
+model, ck = load_ema('$DRY/train_smoke/last.pt')
+print('last.pt loads, n_states =', model.n_states, 'step', ck['step'])
 " 2>&1 | stamp > $DRY/logs/train_load.log
 fi

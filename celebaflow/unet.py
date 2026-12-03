@@ -133,7 +133,7 @@ def load_ema(path, dev="cuda"):
     """The EMA weights of a training checkpoint, as an eval-mode UNet, plus the checkpoint dict."""
     ck = torch.load(path, map_location=dev)
     a = ck["args"]
-    n_states = 4 if a.get("sets") else 0
+    n_states = 4 if a.get("pool") else 0
     n_labels = 2 if a.get("pair") else 80 if a.get("design") else 0
     model = UNet(n_labels, n_states, ch=a["ch"], dropout=a["dropout"]).to(dev)
     model.load_state_dict(ck["ema"])

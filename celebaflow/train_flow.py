@@ -14,8 +14,8 @@ Step 3 (80-dim literal labels, see conditions.py), one of three exposure designs
     python -m celebaflow.train_flow --design natural --init <stage1 ckpt> --out ... --steps 30000
     python -m celebaflow.train_flow --design balanced --init <stage1 ckpt> --out ... --steps 30000
     python -m celebaflow.train_flow --design separate --attrs 17,28 --init <stage1 ckpt> --out ... --steps 10000
-Stage 2 on exact-count role sets (4-state model, validation-selected best.pt; see slurm/jobs/mix_train.sh):
-    python -m celebaflow.train_flow --sets results/celeba/mix/sets/<name>.npz --init <stage1 ckpt> --out ...
+Stage 2 on a composed pool with per-draw labels (4-state model, last.pt = EMA at the end; see slurm/jobs/mix_train.sh):
+    python -m celebaflow.train_flow --pool results/celeba/mix/sets/<name>.npz --init <stage1 ckpt> --out ...
 Resumes automatically from <out>/ckpt.pt.
 """
 import argparse
@@ -70,15 +70,24 @@ def build_labels(ds, args):
     return keep.nonzero().squeeze(1), full, obs, weights, summary
 
 
-ROLE_STATE = {"uncond": 0, "a_only": 1, "b_only": 2, "joint": 3}
+VAL_ROLE_STATE = {"uncond": 0, "a_only": 1, "b_only": 2, "joint": 3}
+
+CELLS = ("ab", "a_only", "b_only", "neither")
+CELL_WEIGHT = {"ab": 3, "a_only": 1, "b_only": 1, "neither": 0.1}
+# P(state | cell) over states (null, A, B, AB). A and B learn p(x | blond), p(x | male) exactly because 3 * 0.3 = 1 * 0.9.
+STATE_PROBS = {"ab": (0.1, 0.3, 0.3, 0.3), "a_only": (0.1, 0.9, 0, 0), "b_only": (0.1, 0, 0.9, 0), "neither": (1, 0, 0, 0)}
 
 
-def set_batch(roles, per_role, gen):
-    """One batch with exactly per_role images from each role (drawn with replacement), in role order.
-    Returns (image indices, states)."""
-    idx = [roles[r][torch.randint(len(roles[r]), (per_role,), generator=gen)] for r in ROLE_STATE]
-    state = torch.arange(4).repeat_interleave(per_role)
-    return torch.cat(idx), state
+def pool_batch(pool, batch, gen):
+    """One batch of image indices drawn with replacement, weighted by cell, each with a state drawn from STATE_PROBS.
+    pool: cell name -> tensor of image indices. Returns (image indices, states)."""
+    idx = torch.cat([pool[c] for c in CELLS])
+    cell_of_image = torch.cat([torch.full((len(pool[c]),), i) for i, c in enumerate(CELLS)])
+    weights = torch.tensor([CELL_WEIGHT[c] for c in CELLS])[cell_of_image]
+    pick = torch.multinomial(weights, batch, replacement=True, generator=gen)
+    probs = torch.tensor([STATE_PROBS[c] for c in CELLS], dtype=torch.float)[cell_of_image[pick]]
+    state = torch.multinomial(probs, 1, generator=gen).squeeze(1)
+    return idx[pick], state
 
 
 def val_loss(model, val_images, val_states, x0, t, batch=256):
@@ -148,7 +157,7 @@ def main():
     ap.add_argument("--resample_obs", action="store_true",
                     help="redraw which labels an AB image reveals every batch (flowtoy rule) instead of fixing them")
     ap.add_argument("--clean", action="store_true", help="drop images where classifier and CelebA disagree on the pair")
-    ap.add_argument("--sets", help="4-state role sets (count_sets npz); label dropout flags are ignored")
+    ap.add_argument("--pool", help="4-state composed pool (count_sets npz); label dropout flags are ignored")
     ap.add_argument("--val_sets", default="results/celeba/mix/sets/val.npz")
     ap.add_argument("--val_every", type=int, default=1000)
     ap.add_argument("--design", choices=["natural", "balanced", "separate"], help="step-3 exposure design")
@@ -173,7 +182,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
     assert (args.design == "separate") == bool(args.attrs), "--attrs goes with --design separate"
-    for k, v in (STAGE2_DEFAULTS if args.pair or args.design or args.sets else STAGE1_DEFAULTS).items():
+    for k, v in (STAGE2_DEFAULTS if args.pair or args.design or args.pool else STAGE1_DEFAULTS).items():
         if getattr(args, k) is None:
             setattr(args, k, v)
 
@@ -191,18 +200,18 @@ def main():
         print("labels:", json.dumps(summary), flush=True)
         json.dump(summary, open(out / "labels_summary.json", "w"), indent=2)
         images, full, obs, weights = ds.images[idx].to(dev), full.to(dev), obs.to(dev), weights.to(dev)
-    elif args.sets:
+    elif args.pool:
         images = torch.from_numpy(np.load(args.data)["images"]).permute(0, 3, 1, 2).contiguous().to(dev)
-        assert args.batch % 4 == 0, "--batch is split evenly over the 4 roles"
-        roles = {r: torch.from_numpy(a) for r, a in np.load(args.sets).items() if r in ROLE_STATE}
+        pool_file = np.load(args.pool)
+        pool = {c: torch.from_numpy(pool_file[c]) for c in CELLS}
         val = np.load(args.val_sets)  # the role arrays hold global image indices
-        val_idx = torch.cat([torch.from_numpy(val[r]) for r in ROLE_STATE])
-        val_states = torch.cat([torch.full((len(val[r]),), s) for r, s in ROLE_STATE.items()]).to(dev)
+        val_idx = torch.cat([torch.from_numpy(val[r]) for r in VAL_ROLE_STATE])
+        val_states = torch.cat([torch.full((len(val[r]),), s) for r, s in VAL_ROLE_STATE.items()]).to(dev)
         gv = torch.Generator().manual_seed(5)
         val_x0 = torch.randn(len(val_idx), 3, 64, 64, generator=gv).to(dev)
         val_t = torch.rand(len(val_idx), generator=gv).to(dev)
         val_images = images[val_idx.to(dev)]
-        set_gen = torch.Generator().manual_seed(args.seed)
+        pool_gen = torch.Generator().manual_seed(args.seed)
     else:
         images = ds.images.to(dev)
     if args.design:
@@ -215,7 +224,7 @@ def main():
         json.dump(summary, open(out / "labels_summary.json", "w"), indent=2)
     print(f"{len(images)} training images on {dev}", flush=True)
 
-    model = UNet(n_labels, 4 if args.sets else 0, ch=args.ch, dropout=args.dropout).to(dev)
+    model = UNet(n_labels, 4 if args.pool else 0, ch=args.ch, dropout=args.dropout).to(dev)
     if args.init:
         missing, unexpected = model.load_state_dict(torch.load(args.init, map_location=dev)["ema"], strict=False)
         assert not unexpected and all(k.startswith("yemb") for k in missing), (missing, unexpected)
@@ -224,14 +233,13 @@ def main():
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0)
     print(f"params: {sum(p.numel() for p in model.parameters()) / 1e6:.1f}M", flush=True)
 
-    step, best_val, best_step = 0, float("inf"), 0
+    step = 0
     if (out / "ckpt.pt").exists():
         ck = torch.load(out / "ckpt.pt", map_location=dev)
         model.load_state_dict(ck["model"])
         ema.load_state_dict(ck["ema"])
         opt.load_state_dict(ck["opt"])
         step = ck["step"]
-        best_val, best_step = ck.get("best_val", best_val), ck.get("best_step", best_step)
         print("resumed at step", step, flush=True)
     fwd = torch.compile(model) if args.compile else model
 
@@ -250,8 +258,8 @@ def main():
     t_start, running, n_run = time.time(), 0.0, 0
     model.train()
     while step < args.steps:
-        if args.sets:
-            bi, state = set_batch(roles, args.batch // 4, set_gen)
+        if args.pool:
+            bi, state = pool_batch(pool, args.batch, pool_gen)
             bi, state = bi.to(dev), state.to(dev)
         elif args.pair:
             bi = torch.multinomial(weights, args.batch, replacement=True)
@@ -267,7 +275,7 @@ def main():
             y = y * (torch.rand(args.batch, 1, device=dev) >= args.p_drop_all)
         if args.design:
             y = step3_labels(ds.attrs[bi.cpu()]).to(dev)
-        if args.sets:
+        if args.pool:
             y = state
         x0 = torch.randn_like(x1)
         t = torch.rand(args.batch, device=dev)
@@ -294,31 +302,27 @@ def main():
             print(f"step {step:7d}  loss {rec['loss']:.4f}  gnorm {rec['gnorm']:.3f}  {el / 60:.1f} min", flush=True)
             running, n_run = 0.0, 0
         if args.sample_every and (step % args.sample_every == 0 or step == args.steps):
-            if args.sets:  # rows of 16: states 0..3
+            if args.pool:  # rows of 16: states 0..3
                 x = torch.cat([generate(state_velocity(ema, s), x0_fixed[16 * s:16 * s + 16], n_steps=100)
                                for s in range(4)])
             else:
                 x = generate(model_velocity(ema, y_fixed), x0_fixed, n_steps=100)
             vutils.save_image((x + 1) / 2, out / "samples" / f"step{step:07d}.png", nrow=16)
-        validated = bool(args.sets) and step % args.val_every == 0
+        validated = bool(args.pool) and step % args.val_every == 0
         if validated:
             losses = val_loss(ema, val_images, val_states, val_x0, val_t)
             mean = float(np.mean(list(losses.values())))
             valf.write(json.dumps({"step": step, **{f"loss_{k}": v for k, v in losses.items()}, "mean": mean}) + "\n")
             valf.flush()
             print(f"step {step:7d}  val {mean:.4f}  per state {losses}", flush=True)
-            if mean < best_val:
-                best_val, best_step = mean, step
-                torch.save({"ema": ema.state_dict(), "step": step, "args": vars(args)}, out / "best.pt.tmp")
-                (out / "best.pt.tmp").replace(out / "best.pt")
-        # ckpt follows every validation so best_val in ckpt.pt never lags the best.pt on disk
-        if step % args.ckpt_every == 0 or step == args.steps or validated:
+        if step % args.ckpt_every == 0 or step == args.steps:
             torch.save({"model": model.state_dict(), "ema": ema.state_dict(), "opt": opt.state_dict(),
-                        "step": step, "args": vars(args),
-                        **({"best_val": best_val, "best_step": best_step} if args.sets else {})}, out / "ckpt.pt.tmp")
+                        "step": step, "args": vars(args),}, out / "ckpt.pt.tmp")
             (out / "ckpt.pt.tmp").replace(out / "ckpt.pt")
         if args.snapshot_every and step % args.snapshot_every == 0:
             torch.save({"ema": ema.state_dict(), "step": step, "args": vars(args)}, out / f"ema_step{step:07d}.pt")
+    if args.pool:
+        torch.save({"ema": ema.state_dict(), "step": step, "args": vars(args)}, out / "last.pt")
     print("done", flush=True)
 
 

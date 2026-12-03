@@ -43,7 +43,7 @@ def parse_model_name(name):
 
 
 def theory_lambdas(condition, rep, moments_dir=MIX / "moments"):
-    """(lam for theory_const, lam(t) for theory_sched); None where Task 9's moments are missing or NaN."""
+    """(lam for theory_const, lam(t) for theory_sched), from the overlap-corrected moments; None where missing or NaN."""
     path = Path(moments_dir) / f"{condition}.json"
     if not path.exists():
         print(f"no moments file {path}: skipping theory methods", flush=True)
@@ -55,7 +55,7 @@ def theory_lambdas(condition, rep, moments_dir=MIX / "moments"):
         const = float(np.clip(loo, 0, LAMBDA_MAX))
     else:
         print(f"lambda_star_loo is NaN for {condition} rep {rep}: skipping theory_const", flush=True)
-    # Task 9 stores no leave-one-out per-t values, so the schedule is the condition-level one for every rep.
+    # No leave-one-out per-t values are stored, so the schedule is the condition-level one for every rep.
     per_t = np.array(m["lambda_star_t"])
     sched = None
     if np.isfinite(per_t).all():
@@ -107,7 +107,7 @@ def parse_args(argv=None):
     ap.add_argument("--n_test", type=int, default=1000)
     ap.add_argument("--n_steps", type=int, default=100, help="Euler steps per sample")
     ap.add_argument("--out", help="output directory; default results/celeba/mix/eval/<model>")
-    ap.add_argument("--moments", default=MIX / "moments", help="directory with Task 9's <condition>.json")
+    ap.add_argument("--moments", default=MIX / "moments", help="directory with the moments' <condition>.json")
     ap.add_argument("--judge", help="judge name; default is the one in results/celeba/judges/selected.txt")
     ap.add_argument("--data", default="data/celeba/celeba64.npz")
     ap.add_argument("--compile", action="store_true", help="torch.compile the model before sampling")
@@ -133,7 +133,7 @@ def main():
         (out / sub).mkdir(parents=True, exist_ok=True)
 
     dev = "cuda"
-    model, _ = load_ema(args.ckpt or MIX / "models" / args.model / "best.pt")
+    model, _ = load_ema(args.ckpt or MIX / "models" / args.model / "last.pt")
     if args.compile:
         model = torch.compile(model)
     judge = load_judge(args.judge or Path("results/celeba/judges/selected.txt").read_text().strip())
@@ -155,7 +155,7 @@ def main():
     sets_path = MIX / "sets" / f"{args.model}.npz"
     f_train_joint = f_val_ab = None
     if sets_path.exists():
-        f_train_joint = inc.features(take(np.load(sets_path)["joint"]))
+        f_train_joint = inc.features(take(np.load(sets_path)["ab"]))
         f_val_ab = ref_feats["tune"]
 
     for noise in ["tune", "test"]:

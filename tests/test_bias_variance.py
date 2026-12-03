@@ -1,8 +1,9 @@
 import numpy as np
+import pytest
 import torch
 
-from celebaflow.bias_variance import (MomentSums, _sq, estimates, field_lambda, jackknife_se,
-                                    paired_jdiag)
+from celebaflow.bias_variance import (MomentSums, conditions_in, correct_overlap, estimates, field_lambda,
+                                      jackknife_se, jdiag, overlap_fraction)
 
 R, D = 4, 50
 
@@ -38,7 +39,7 @@ def test_estimators_unbiased_on_synthetic():
         se = vals.std(ddof=1) / np.sqrt(n)
         assert abs(vals.mean() - truth[k]) < 3 * se, (k, vals.mean(), truth[k], se)
 
-    sums = MomentSums(R, n_t=1)
+    sums = MomentSums(R, n_t=1, f=0.0)
     sums.add(J, P, 0)
     assert abs(sums.lambda_star() - truth["lam"]) < 0.02
 
@@ -46,12 +47,12 @@ def test_estimators_unbiased_on_synthetic():
 def test_loo_excludes_own_model():
     gen = torch.Generator().manual_seed(1)
     J, P, _ = synthetic(gen, 20)
-    a = MomentSums(R, n_t=1)
+    a = MomentSums(R, n_t=1, f=0.0)
     a.add(J, P, 0)
     J2, P2 = J.clone(), P.clone()
     J2[0] += 5.0
     P2[0] -= 3.0
-    b = MomentSums(R, n_t=1)
+    b = MomentSums(R, n_t=1, f=0.0)
     b.add(J2, P2, 0)
     assert a.lambda_star(subset=0) == b.lambda_star(subset=0)
     assert a.lambda_star(subset=1) != b.lambda_star(subset=1)
@@ -59,7 +60,7 @@ def test_loo_excludes_own_model():
 
 def test_degenerate_gives_nan():
     J = torch.randn(1, 5, D).expand(R, 5, D).clone()
-    sums = MomentSums(R, n_t=1)
+    sums = MomentSums(R, n_t=1, f=0.0)
     sums.add(J, J.clone(), 0)  # identical replicates and J = P, so every moment is 0
     assert np.isnan(sums.lambda_star())
     assert "zero_denominator" in sums.flags()
@@ -81,21 +82,103 @@ def test_jackknife_se():
     assert abs(jackknife_se(loo_means) - x.std(ddof=1) / 2) < 1e-12
 
 
-def test_paired_jdiag_unbiased_when_conditions_share_noise():
-    # Same mean in both conditions, but replicate r shares a large noise component across them,
-    # as conditions do when they reuse the same single-label draws for a replicate id.
-    gen = torch.Generator().manual_seed(3)
-    g = torch.randn(D, generator=gen)
-    paired, unpaired = [], []
-    for _ in range(500):
-        shared = 3.0 * torch.randn(R, 1, D, generator=gen)
-        Ja = g + shared + 0.5 * torch.randn(R, 1, D, generator=gen)
-        Jc = g + shared + 0.5 * torch.randn(R, 1, D, generator=gen)
-        paired.append(paired_jdiag(Ja, Jc))
-        # the earlier statistic: |mean Ja - mean Jc|^2 - (var_a / R + var_c / R)
-        unpaired.append(_sq(Ja.mean(0) - Jc.mean(0))
-                        - (estimates(Ja, Ja)["var_J"] + estimates(Jc, Jc)["var_J"]) / R)
-    paired, unpaired = np.array(paired), np.array(unpaired)
-    assert abs(paired.mean()) < 3 * paired.std(ddof=1) / np.sqrt(len(paired))
-    # the unpaired statistic subtracts shared variance it should not, so it is clearly negative
-    assert unpaired.mean() < -3 * unpaired.std(ddof=1) / np.sqrt(len(unpaired))
+N_IMG, M_SUB, R_OV, DIM = 100, 50, 3, 4
+F_OV = M_SUB / N_IMG
+SIG_J, SIG_P, RHO, BIAS = 1.0, 2.0, 0.3, 0.2
+
+
+def image_noise(gen):
+    """Per-image noise of the N shared images: sd SIG_J (J) and SIG_P (P) per coordinate, correlation RHO."""
+    zj, zp = torch.randn(2, N_IMG, DIM, generator=gen)
+    return SIG_J * zj, SIG_P * (RHO * zj + (1 - RHO ** 2) ** 0.5 * zp)
+
+
+def overlapping_replicates(noise, gen):
+    """R replicates that are means of the image noise over random m-of-N subsets; P also has a bias BIAS.
+
+    Over images and subsets, a replicate's variance is sigma^2 / m and two replicates share sigma^2 / N."""
+    noise_J, noise_P = noise
+    subsets = [torch.randperm(N_IMG, generator=gen)[:M_SUB] for _ in range(R_OV)]
+    J = torch.stack([noise_J[s].mean(0) for s in subsets])[:, None]
+    P = torch.stack([BIAS + noise_P[s].mean(0) for s in subsets])[:, None]
+    return J, P
+
+
+def test_overlap_correction_removes_the_bias_of_b2():
+    gen = torch.Generator().manual_seed(5)
+    truth = dict(var_J=DIM * SIG_J ** 2 / M_SUB, var_P=DIM * SIG_P ** 2 / M_SUB,
+                 cov=DIM * RHO * SIG_J * SIG_P / M_SUB, b2=DIM * BIAS ** 2)
+    n_rep = 20000
+    raw, corrected = {k: [] for k in truth}, {k: [] for k in truth}
+    for _ in range(n_rep):
+        sums = MomentSums(R_OV, n_t=1, f=F_OV)
+        sums.add(*overlapping_replicates(image_noise(gen), gen), 0)
+        for k in truth:
+            raw[k].append(sums.terms(raw=True)[k][0])
+            corrected[k].append(sums.terms()[k][0])
+    for k in truth:
+        c, r = np.array(corrected[k]), np.array(raw[k])
+        se = c.std(ddof=1) / np.sqrt(n_rep)
+        print(f"{k}: true {truth[k]:.5f} corrected {c.mean():.5f} raw {r.mean():.5f} se {se:.5f}")
+        assert abs(c.mean() - truth[k]) < 3 * se, k
+    # b2 is the term that overlap biases upward; the variances are only rescaled
+    b2_se = np.array(corrected["b2"]).std(ddof=1) / np.sqrt(n_rep)
+    assert np.mean(raw["b2"]) - truth["b2"] > 3 * b2_se
+
+
+def test_correct_overlap_formulas():
+    raw = dict(var_J=2.0, var_P=4.0, cov=1.0, b2=3.0, var_D=1.5)
+    got = correct_overlap(raw, 0.5)
+    assert got == dict(var_J=4.0, var_P=8.0, cov=2.0, b2=3.0 - 0.5 * 1.5 / 0.5)
+
+
+def test_leave_one_out_with_three_replicates_is_finite():
+    gen = torch.Generator().manual_seed(6)
+    J, P, _ = synthetic(gen, 30)
+    sums = MomentSums(3, n_t=1, f=0.36)
+    sums.add(J[:3], P[:3], 0)
+    assert all(np.isfinite(sums.lambda_star(s)) for s in range(-1, 3))
+    with pytest.raises(ValueError):
+        MomentSums(2, n_t=1, f=0.36)
+    with pytest.raises(ValueError):
+        MomentSums(3, n_t=1, f=1.0)
+
+
+def test_jdiag_with_conditions_drawing_subsets_of_the_same_images():
+    # Both conditions have the same J mean and subset size, and subsets of the same N images, as the
+    # real conditions do with the blond men. The statistic is then not exactly 0: the replicate-mean
+    # difference carries only the private part sigma^2 (1/m - 1/N) / R per coordinate, while the
+    # corrected variance subtracts sigma^2 / (m R), leaving -DIM sigma^2 * 2 / (N R) in expectation.
+    gen = torch.Generator().manual_seed(7)
+    stats = []
+    for _ in range(4000):
+        noise = image_noise(gen)
+        jbar, var = [], []
+        for _ in range(2):
+            J, P = overlapping_replicates(noise, gen)
+            sums = MomentSums(R_OV, n_t=1, f=F_OV)
+            sums.add(J, P, 0)
+            jbar.append(J.mean(0)[None].numpy())
+            var.append(sums.terms()["var_J"][0])
+        stats.append(jdiag(jbar[0], jbar[1], var[0], R_OV, var[1], R_OV))
+    stats = np.array(stats)
+    expected = -2 * DIM * SIG_J ** 2 / (N_IMG * R_OV)
+    se = stats.std(ddof=1) / np.sqrt(len(stats))
+    print(f"jdiag mean {stats.mean():.5f} expected {expected:.5f} se {se:.5f}")
+    assert abs(stats.mean() - expected) < 3 * se
+
+
+def test_conditions_in_reads_last_pt_and_skips_refs(tmp_path):
+    for name in ["center_r2", "center_r1", "m_low_r1", "ref_r1"]:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "last.pt").write_text("")
+    (tmp_path / "center_r3").mkdir()
+    (tmp_path / "center_r3" / "best.pt").write_text("")
+    found = conditions_in(tmp_path)
+    assert set(found) == {"center", "m_low"}
+    assert [p.split("/")[-2] for p in found["center"]] == ["center_r1", "center_r2"]
+
+
+def test_overlap_fraction_reads_m_from_the_pool(tmp_path):
+    np.savez(tmp_path / "m_low_r1.npz", m=250)
+    assert overlap_fraction("m_low", tmp_path) == 250 / 1387

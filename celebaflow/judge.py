@@ -24,14 +24,19 @@ def cells_of(attrs):
 
 def cell_metrics(pred_cell, true_cell):
     """Per-cell recall and precision (0 where a cell is never predicted), their mean recall as balanced_acc,
-    and the AB cell's recall and precision on their own."""
+    the AB cell's recall and precision on their own, false_ab_rate[c] = P(pred = AB | true = c) for c in 0..2,
+    and the 4x4 confusion counts (rows true, columns predicted)."""
     recall, precision = [], []
     for c in range(4):
         hit = ((pred_cell == c) & (true_cell == c)).sum()
         recall.append(float(hit / max((true_cell == c).sum(), 1)))
         precision.append(float(hit / max((pred_cell == c).sum(), 1)))
+    false_ab_rate = [float(((pred_cell == 3) & (true_cell == c)).sum() / max((true_cell == c).sum(), 1))
+                     for c in range(3)]
+    confusion = [[int(((true_cell == t) & (pred_cell == p)).sum()) for p in range(4)] for t in range(4)]
     return {"balanced_acc": float(np.mean(recall)), "recall": recall, "precision": precision,
-            "ab_recall": recall[3], "ab_precision": precision[3]}
+            "ab_recall": recall[3], "ab_precision": precision[3],
+            "false_ab_rate": false_ab_rate, "confusion": confusion}
 
 
 def cell_probs(p_blond, p_male):
@@ -58,8 +63,10 @@ def fit_prior(p_blond, p_male, true_cell):
 
 
 def select_judge(val_metrics):
-    """Name with the best balanced_acc among those with AB recall and precision both >= 0.80, else None."""
-    passing = {n: m for n, m in val_metrics.items() if m["ab_recall"] >= 0.80 and m["ab_precision"] >= 0.80}
+    """Name with the best balanced_acc among those with AB recall >= 0.80 and false_ab_rate <= 0.10 for each
+    of the cells 0, 1, 2, else None. Precision is not part of the rule (AB is 0.9% of the data)."""
+    passing = {n: m for n, m in val_metrics.items()
+               if m["ab_recall"] >= 0.80 and max(m["false_ab_rate"]) <= 0.10}
     return max(passing, key=lambda n: passing[n]["balanced_acc"]) if passing else None
 
 
@@ -340,11 +347,12 @@ def run_select(candidates=("prior_rule", "fourway", "clip_probe", "clip_zeroshot
     selected = select_judge(val_metrics)
     (JUDGES / "selection.json").write_text(json.dumps(
         {"val": val_metrics, "test": test_metrics, "selected": selected}, indent=1))
-    print(f"{'candidate':15s} {'split':5s} {'bal_acc':>8s} {'AB_rec':>7s} {'AB_prec':>8s}")
+    print(f"{'candidate':15s} {'split':5s} {'bal_acc':>8s} {'AB_rec':>7s} {'AB_prec':>8s}  false_ab_rate[0,1,2]")
     for name in val_metrics:
         for split, metrics in (("val", val_metrics), ("test", test_metrics)):
             m = metrics[name]
-            print(f"{name:15s} {split:5s} {m['balanced_acc']:8.3f} {m['ab_recall']:7.3f} {m['ab_precision']:8.3f}")
+            print(f"{name:15s} {split:5s} {m['balanced_acc']:8.3f} {m['ab_recall']:7.3f} {m['ab_precision']:8.3f}  "
+                  + " ".join(f"{r:.3f}" for r in m["false_ab_rate"]))
 
     selected_file = JUDGES / "selected.txt"
     selected_file.unlink(missing_ok=True)

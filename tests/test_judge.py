@@ -22,11 +22,28 @@ def test_product_rule_prior_recovers_rare_cell():
     assert product_rule(pb, pm, np.array([1, 1, 1, np.e ** 2]))[0] == 3
 
 
-def test_select_judge_requires_both_thresholds():
-    ok = {"balanced_acc": 0.80, "ab_recall": 0.85, "ab_precision": 0.82}
-    better_but_fails = {"balanced_acc": 0.95, "ab_recall": 0.79, "ab_precision": 0.99}
-    assert select_judge({"a": ok, "b": better_but_fails}) == "a"
-    assert select_judge({"b": better_but_fails}) is None
+def test_cell_metrics_false_ab_rate_and_confusion():
+    true = np.array([0, 0, 0, 0, 1, 1, 2, 3])
+    pred = np.array([0, 0, 3, 0, 3, 1, 2, 3])
+    m = cell_metrics(pred, true)
+    assert m["false_ab_rate"] == [0.25, 0.5, 0.0]
+    assert m["confusion"] == [[3, 0, 0, 1], [0, 1, 0, 1], [0, 0, 1, 0], [0, 0, 0, 1]]
+
+
+def _m(balanced_acc, ab_recall, false_ab_rate, ab_precision=0.05):
+    return {"balanced_acc": balanced_acc, "ab_recall": ab_recall, "ab_precision": ab_precision,
+            "false_ab_rate": false_ab_rate}
+
+
+def test_select_judge_rejects_high_false_ab_rate_despite_precision():
+    precise_but_leaky = _m(0.95, 0.90, [0.0, 0.15, 0.0], ab_precision=0.99)
+    assert select_judge({"b": precise_but_leaky}) is None
+
+
+def test_select_judge_accepts_low_precision_when_rates_ok():
+    ok = _m(0.80, 0.85, [0.10, 0.05, 0.0], ab_precision=0.04)
+    low_recall = _m(0.95, 0.79, [0.0, 0.0, 0.0])
+    assert select_judge({"a": ok, "b": low_recall}) == "a"
 
 
 def test_fit_prior_boosts_rare_cell():

@@ -351,7 +351,7 @@ def test_select_judge_requires_both_thresholds():
   - `cells.csv` columns: `model, condition, rep, method, lam, w, noise, n, kid, kid_se, hit, hit_real, nn_ratio`.
 
 **Cells:**
-- 8 methods × w ∈ {1, 2, 3, 4, 6, 8} × noise ∈ {tune (seed 2, n = 500), test (seed 3, n = 1,500)}.
+- 8 methods × w ∈ {1, 2, 4, 8} × noise ∈ {tune (seed 2, n = 500), test (seed 3, n = 1,000)}, Euler 50 steps (spec revision 8).
 - References: 182 val AB images for tune, 180 test AB images for test.
 - `theory_const` uses the model's leave-one-out λ̂* clipped to [0, 1.5]. If that is NaN, the cell is skipped and logged.
 

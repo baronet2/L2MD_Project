@@ -1,6 +1,6 @@
 # Mixing joint and product guidance: a bias–variance proof of concept on Blond + Male
 
-Date: 2026-12-02 (sixth revision, after an independent design review). Branch: `celeba-simon`. Scope: one label pair, so the design can be iterated quickly. Budget: at most 100 GPU-hours, with parallel wall time under 24 h.
+Date: 2026-12-02 (sixth revision, after an independent design review; revision 8 on 2026-12-03 cut sampling to fit the budget, see section 10). Branch: `celeba-simon`. Scope: one label pair, so the design can be iterated quickly. Budget: at most 100 GPU-hours, with parallel wall time under 24 h.
 
 ## 1. Intent
 
@@ -226,7 +226,7 @@ At a single t, the same formula gives λ*(t).
 - J's data are the same across the n, κ and A/B conditions, since m is fixed at 100. So J̄ should not differ between them beyond noise: ‖J̄_a − J̄_b‖² − (σ̂²_J,a/R_a + σ̂²_J,b/R_b) ≈ 0.
 - Across the m conditions, the same statistic shows whether J's mean moves with m. A systematic move toward P at small m would mean J is biased there.
 
-## 7. Guidance methods (base M(∅), Euler, 100 steps)
+## 7. Guidance methods (base M(∅), Euler, 50 steps)
 
 | Method | v(x, t) |
 |---|---|
@@ -240,9 +240,9 @@ That is 8 methods. The candidate set for "best λ" is {0, 0.25, 0.5, 0.75, 1, 1.
 
 ## 8. Evaluation
 
-**Weights.** w ∈ {1, 2, 3, 4, 6, 8}.
+**Weights.** w ∈ {1, 2, 4, 8}.
 
-**Samples.** 500 per cell on the tuning noise (seed 2) and 1,500 on the test noise (seed 3). All cells in a noise set share the same x0.
+**Samples.** 500 per cell on the tuning noise (seed 2) and 1,000 on the test noise (seed 3). All cells in a noise set share the same x0.
 
 | Noise set | Role | KID reference and real hit rate |
 |---|---|---|
@@ -294,24 +294,27 @@ each against the better of joint and product (chosen on tuning). Reported as mea
 
 ## 10. Compute
 
-Measured basis: a 20k-step pair fine-tune took about 65 min. Sampling 1,000 images costs about 29 s with 2 network passes per step (joint) and about 42 s with 3 (product), so about 55 s with 4 (mixes and theory methods). Times are from `figures/celeba/step3_full/cells.csv` and include judge and KID.
+Measured basis (dry run, job 25493754, one RTX PRO 6000 Blackwell; `docs/superpowers/plans/2026-12-02-guidance-mixing-dryrun.md`):
+- sampling: 0.648 ms per sample per network pass per Euler step, all-in. This is about 4.5× the rate first assumed from `figures/celeba/step3_full/cells.csv`, which did not transfer to this U-Net;
+- training: 3.45 steps/s plus about 90 s compile, so 0.84 h per 10k-step model.
 
 | Stage | Size | GPU-hours |
 |---|---|---|
-| Judge stage | new 4-way classifier; CLIP features and probes | about 3 |
-| Flow training | 40 replicate models + 2 reference models, 10k steps each, about 35 min | about 25 |
-| Moments and field check | 42 models × 20 t × 182 images, streamed | about 1 |
-| Sampling | 40 models × 8 methods × 6 w × 2,000 samples, at about 50 s per 1,000 on average | about 53 |
-| KID bootstraps and memorization | on GPU | about 2 |
-| **Total** | | **about 84** |
+| Judge stage | new 4-way classifier; CLIP features and probes | about 3 (done) |
+| Flow training | 40 replicate models + 2 reference models, 10k steps each | about 35 |
+| Moments and field check | 74 model-runs × 20 t × 182 images | about 0.2 |
+| Sampling | 40 models × 29 passes per step (all 8 methods) × 4 w × 1,500 samples × 50 steps | about 63 |
+| KID bootstraps, memorization, plots | | about 2 |
+| **Total** | | **about 100** |
+
+Revision 8: the first estimate at 6 w, 2,000 samples and 100 steps was about 286 GPU-h. To fit the budget, the steps went from 100 to 50, w from {1, 2, 3, 4, 6, 8} to {1, 2, 4, 8}, and test samples from 1,500 to 1,000. All 8 methods and the 6-point λ grid stay. Before training, a check on one dry-run model compares 50 with 100 steps; it passes if, for product, joint and mix 0.5 at w ∈ {1, 4, 8}, every KID difference is within 2 bootstrap SE and every hit-rate difference is within 2 binomial SE. If the check fails, the user is asked before anything else changes.
 
 **Wall time.**
-1. The judge stage, about 2 h.
-2. 42 training jobs at once, about 45 min.
-3. Moments, about 1 h.
-4. 40 sampling jobs at once, about 1.5 h each.
+1. 42 training jobs at once, about 1 h each.
+2. Moments, under 1 h.
+3. 40 sampling jobs at once, about 1.6 h each.
 
-With free GPUs that is about 6 h, so queueing is the main uncertainty. Each stage is submitted by hand after the previous one finishes.
+With free GPUs that is about 4 h, so queueing is the main uncertainty. Each stage is submitted by hand after the previous one finishes.
 
 ## 11. Code (left to the builder unless stated)
 

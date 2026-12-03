@@ -182,7 +182,7 @@ Expected draws per 256-image batch, and exposure over 20k steps:
 
 Natural train rates: the male share among blonds is 5.7%. n_low has the highest exposure per blond man, so it is checked first for memorization.
 
-**Replicates.** R = 3 per condition, so 21 replicate models. Subsets overlap across replicates. The expected overlap of two blond-man subsets is m²/1,387, which is m/N = 0.18, 0.36 and 0.72 of a subset at m = 250, 500 and 1,000. Section 6 corrects the moments for it.
+**Replicates.** R = 3 per condition, so 21 replicate models. Subsets overlap across replicates. The expected overlap of two blond-man subsets is m²/1,387, which is m/N = 0.18, 0.36 and 0.72 of a subset at m = 250, 500 and 1,000. Section 6 explains why the raw moments are primary (they describe pools drawn from this train set) and reports an approximate correction as sensitivity.
 
 **Reference models** for the field check: 2 models on the center's single-label and neither sizes, with all 1,387 blond men, and different seeds.
 

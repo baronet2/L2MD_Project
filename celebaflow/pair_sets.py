@@ -31,6 +31,11 @@ SPARES = {
 SPARE_FOR = {"smile_straight": "black_smile", "bangs_straight": "bangs_smile",
              "blond_wavy": "bangs_blond", "brown_male": "bangs_male"}
 
+# log(P(AB) / (P(A) P(B))) in the CelebA train labels
+LOG_LIFT = {"black_smile": -0.001, "bangs_smile": 0.123, "bangs_blond": 0.435, "bangs_male": -0.581,
+            "male_wavy": -0.803, "blond_male": -1.993,
+            "smile_straight": 0.012, "bangs_straight": 0.110, "blond_wavy": 0.381, "brown_male": -0.293}
+
 M, N_A, N_B, N_NEITHER, REPS = 500, 10000, 10000, 50000, 5
 N_MOMENT_IMAGES = 1000
 

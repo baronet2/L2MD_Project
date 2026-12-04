@@ -215,24 +215,48 @@ guidances. The design, with the predictions fixed before training, is
 `figures/celeba/mix/` unless a path is given.
 
 **Result in one paragraph.** The preregistered tests do not support the prediction that λ̂\* tracks the best λ:
-all are null. The descriptive grid shows a consistent but modest pattern: the product has the highest KID in
-all 28 condition × w cells, and an intermediate λ (0.75 at w = 1, 1.5 at w = 8) has the lowest KID in 6 of 7
-conditions, though at w = 1 the gap between λ = 0.75 and the joint is smaller than the spread between
-replicate models. That is a tendency in 3 replicates per condition, not a result.
+all are null. The descriptive grid shows these patterns (3 replicate models per condition; all numbers in this
+paragraph are condition-level counts from `kid_hit_grid.csv` or per-model counts from
+`results/celeba/mix/eval/<model>/cells.csv`):
+- The product has the highest KID in 26 of 28 condition × w cells. The exceptions are n_low at w = 1 (mix 1.5,
+  3.23 × 10⁻³, is worse than the product, 3.01 × 10⁻³) and B_scarce at w = 4 (the product, 13.96 × 10⁻³,
+  beats the joint, 15.46, and mixes 0.5, 0.75 and 1.5; only mix 0.25, 12.82, is lower). In B_scarce at w = 4 the
+  product beats the joint in all 3 replicates.
+- The best λ rises with w. The lowest-KID λ per condition is 0.75 at w = 1 (6 of 7 conditions; m_low: the
+  joint), 1 at w = 2 (the joint in 4 of 7 conditions) and 1.5 at w = 8 (6 of 7; A_scarce: the joint). Per model
+  on test noise the minimum is at 0.75 for 15 of 21 models at w = 1, at the joint for 10 of 21 at w = 2, and
+  at 1.5 for 13 of 21 at w = 8. This is the clearest descriptive finding. The theory (spec §6) has no w
+  dependence, so it cannot produce it.
+- Only w = 1 shows an interior mix. At w = 8, λ = 1.5 is an extrapolation past the joint, and it is the edge of
+  the candidate grid, so the optimum there is at 1.5 or higher and is not bracketed; it is not evidence for a
+  mix of J and P.
+- At w = 1, mix 0.75 has lower test KID than the joint in 17 of 21 models (mean difference −0.12 × 10⁻³, SD of
+  the differences 0.16 × 10⁻³; about 5% of KID), and in 17 of 21 on tuning noise (a different noise seed and
+  different references; mean −0.20 × 10⁻³). The pre-specified tuned-constant comparison below has an interval
+  excluding 0. Caveats: λ = 0.75 was named after viewing the grid, and all 21 models share the same 180 test
+  references. The gain is small and consistent, not large.
+- At w = 8, mix 1.5 has lower test KID than the joint in 15 of 21 models (14 of 21 on tune; mean difference
+  −2.2 × 10⁻³, SD 3.8 × 10⁻³), so it is less uniform than the condition counts suggest.
 
 ## Setup
 
 - 7 conditions, 3 replicate models each (21 models). Each model trains 20,000 steps from the stage-1 model; the
   last checkpoint is used, EMA 0.99. A pool of m blond men, n_A blond women, n_B dark-haired men and 60,000
   neither images is drawn from the train split per replicate, and each draw shows a freshly sampled label state
-  (spec §5; `sets_summary.csv`). Conditions: center (m = 500, n_A = n_B = 10,000), m_low (250), m_high (1,000),
+  (spec §5; the pool files are in `results/celeba/mix/sets/`; `sets_summary.csv` is from the superseded
+  fixed-role design and does not describe them). Conditions: center (m = 500, n_A = n_B = 10,000), m_low (250), m_high (1,000),
   n_low (5,000 each), n_high (20,000 each), A_scarce (n_A = 5,000, n_B = 20,000), B_scarce (the reverse).
 - Methods: product, joint, mix at λ ∈ {0.25, 0.5, 0.75, 1.5}, and two theory methods that use each model's
   leave-one-out λ̂\* (constant, and a schedule in t). w ∈ {1, 2, 4, 8}. λ is chosen on tuning noise (500 samples
   per cell, 182 val blond-male references); everything reported below is from test noise (1,000 samples per
   cell, 180 test blond-male references).
 - KID is the unbiased MMD² with Inception features against the reference images, with no subsetting. Hit rate
-  is the share of samples the judge calls blond male. Lower KID is better.
+  is the share of samples the judge calls blond male. Lower KID is better. Each cell's KID has a bootstrap SE
+  from resampling the 180 test references (`kid_se_mean` in `kid_hit_grid.csv`): 1.09 × 10⁻³ for the center
+  product and 0.90 × 10⁻³ for the center joint at w = 1, median 0.95 × 10⁻³ over test w = 1 cells. Every model
+  and λ shares the same references, so most of this SE cancels in comparisons between λ of the same model; it
+  limits absolute KID statements. These SEs in `cells.csv` were computed before the bootstrap fix described in
+  the Limits section and were not recomputed (that needs a GPU re-evaluation of all 21 models).
 - Compute (`gpu_hours.csv`): 81.6 GPU-hours (24 training jobs 52.4 h, 21 sampling and evaluation jobs 29.0 h,
   moments and plots 0.1 h), including one training job that hit its time limit and was resumed. Earlier
   training attempts that were cancelled (`results/celeba/mix/models_10k_cancelled/`, `models_2k_cancelled/`;
@@ -256,8 +280,8 @@ blond-man rates are 0.0025 (neither), 0.0093 (blond women) and 0.080 (dark-haire
 real-image hit rate used as the reference below (0.833; 0.951 on val). The two best candidates differ by 0.005
 balanced accuracy on val. Figures of the val blond men it rejects and of the val images it calls blond man
 against their label: `judge_rejected_val_ab.png`, `judge_false_ab_val.png`. I did not review these for label
-noise here. Precision on the natural mix is low (test 0.188) because blond men are rare; the spec does not use
-it. Hit rates at w ≥ 4 below exceed 0.833 (up to 0.999), so hit rate measures what the judge detects, not
+noise here. The judge's blond-man rate on train blond men (spec §4) was not computed. Precision on the natural
+mix is low (test 0.188) because blond men are rare; the spec does not use it. Hit rates at w ≥ 4 below exceed 0.833 (up to 0.999), so hit rate measures what the judge detects, not
 fidelity to real blond men.
 
 ## Main result: KID and hit rate by λ and w
@@ -280,13 +304,20 @@ fidelity to real blond men.
 lower than all but mix 0.5.)
 
 Across all seven conditions (lowest-KID λ among the six fixed values, from `kid_hit_grid.csv`):
-- The product has the highest KID in all 28 condition × w cells (it is also never the lowest).
+- The product has the highest KID in 26 of 28 condition × w cells (and is never the lowest); the two
+  exceptions are named at the top. Per model, it is the highest of the six fixed λ in 72 of 84 model × w cells
+  on test (68 of 84 on tune).
 - At w = 1, λ = 0.75 is lowest in 6 of 7 conditions (m_low: the joint). In the center the gap between 0.75
-  and the joint is 0.13 × 10⁻³, against replicate SDs of 0.38 and 0.43 × 10⁻³.
-- At w = 8, λ = 1.5 is lowest in 6 of 7 conditions (A_scarce: the joint). At w = 2 and w = 4 the lowest λ is
-  spread over 0.25–1.5 with no consistent winner.
+  and the joint is 0.13 × 10⁻³, smaller than the between-model SDs of KID level (0.38 and 0.43 × 10⁻³,
+  `kid_sd`), but those SDs are the wrong yardstick for it: models differ in level, and the comparison within a
+  model (17 of 21, above) removes that.
+- At w = 8, λ = 1.5 is lowest in 6 of 7 conditions (A_scarce: the joint; on tune the exception is B_scarce,
+  λ = 0.5). At w = 4 the lowest λ is spread over 0.25–1.5 with no consistent winner. At w = 2 the lowest is
+  the joint in 4 of 7 conditions on test (5 of 7 on tune) and in 10 of 21 models (13 of 21 on tune); mix 0.75 is
+  worse than the joint in 16 of 21 models on test (19 of 21 on tune).
 - The theory constant and the theory schedule are within about 0.3 × 10⁻³ of the joint in the center at every
-  w; in the center the theory constant is the joint with λ = 0.968.
+  w. The theory-constant row is labelled by the mean of the three center models' own leave-one-out λ̂\*
+  (0.985, 0.961, 0.958); in the center it is nearly the joint.
 - In the center, hit rate for every λ > 0 is ≥ 0.959 at w = 4 and ≥ 0.924 at w = 8; the product's falls at
   w = 8 (0.760, SD 0.086).
 
@@ -335,7 +366,9 @@ here. With so little variation in the predictor, a rank correlation has nothing 
 
 Both correlations have the sign opposite to the prediction. In the equivalence test the per-condition p ranges
 from 0.075 (A_scarce) to 0.995 (B_scarce) (`equivalence_by_condition.csv`); the best λ is not shown to be
-stable across w, and at w = 8 the lowest-KID λ differs from w = 1 in the grid above. The prediction that λ
+stable across w; the grid above shows the best λ drifting upward with w. Each p belongs to the best λ of the
+pooled features of that condition's 3 models, not the mean of per-model KIDs used in the best-λ table. The
+prediction that λ
 rises with m and falls with n is not supported. Evidence is insufficient to say whether it is wrong or whether
 this design cannot detect it: with m changing the pool's own label dependence (the male share among blond
 draws is m/(m + n_A)), P's bias moves with m and n_A as well (spec §5).
@@ -354,8 +387,9 @@ interval of the mean difference (`practical_by_model.csv`, `tests.json`). A nega
 The tuned constant gives a KID gain of 0.00013 at w = 1, about 6% of the center's KID of 0.0022; the theory
 constant's gain is about 1%. Hit rates here are all near 1, so the hit-rate differences are negligible. At the
 product's w = 8 KID target, only 1 model (theory methods) or 0 (tuned) reach it, so no interval is meaningful.
-These are descriptive: the tuned λ is chosen on tuning noise and evaluated on test noise, but 3 replicates per
-condition and one training seed each leave the model-to-model spread unexplained.
+These are descriptive. The tuned-constant interval excludes 0; its λ is chosen on tuning noise and evaluated on
+test noise, but 3 replicates per condition and one training seed each leave the model-to-model spread
+unexplained.
 
 ## J diagnostic
 
@@ -369,9 +403,11 @@ has no uncertainty interval from 3 replicates. The "J is unbiased" assumption is
 
 ## Memorization
 
-Per sample, the nearest-neighbour Inception-feature distance to the model's training blond men, divided by the
-same distance for val blond-male images (`nn_ratio` in `results/celeba/mix/eval/<model>/cells.csv`; test noise
-only; there is no committed summary table, so I averaged the column by condition). A ratio near 1 means
+Per cell, the median over samples of the nearest-neighbour Inception-feature distance to the model's training blond
+men, divided by the median of the same distance for val blond-male images (`nn_ratio` in
+`results/celeba/mix/eval/<model>/cells.csv`; test noise only; one ratio per cell; there is no committed summary
+table or script, so I averaged the column by condition; the 96 cells of a condition share starting noises across
+methods and w, so they are not independent). A ratio near 1 means
 samples are no closer to the training blond men than held-out blond men are. Condition means over 96
 model × method × w cells each: 0.954 (n_low), 0.960 (center), 0.965 (m_high), 0.971 (B_scarce), 0.972
 (m_low), 0.982 (A_scarce), 0.988 (n_high); individual cells range 0.874–1.067. The ratio is lowest for n_low,
@@ -387,7 +423,11 @@ the check is a feature-space distance and would miss copies that Inception featu
 - Missing data (`missing` in `tests.json`): no condition without complete models or moments, no model
   without all candidate λ, no model without theory cells, no skipped equivalence conditions.
 - Practical comparisons: models that never reach the product's matched-KID target are left out of the hit-rate
-  rows: 5 of 21 at w = 4 for each method, and 20 of 21 (theory) or 21 of 21 (tuned) at w = 8. The KID rows
+  rows: 5 of 21 at w = 4 for each method, and 20 of 21 (theory) or 21 of 21 (tuned) at w = 8. The missing
+  piece is the baseline (joint or product): in those 5 models (A_scarce_r2, A_scarce_r3, m_low_r2, n_high_r1,
+  n_high_r3) the baseline never gets as bad as the product's w = 4 KID, so its matched hit rate is NaN and the row
+  is dropped for all three methods. These are the models where guidance away from the product works best, so
+  the hit-rate rows are not a random subset (`practical_by_model.csv`). The KID rows
   at w = 1 use all 21.
 - One of the 24 training jobs timed out and was resumed from its last checkpoint to 20,000 steps
   (`gpu_hours.csv`); the model is included.
@@ -398,8 +438,16 @@ the check is a feature-space distance and would miss copies that Inception featu
 - λ̂\* is dominated by one term, so these tests could not separate the variance-based prediction from a
   constant near 1. The data neither support nor rule out the bias-variance account.
 - The conditions change several things together (pool composition changes the label dependence P is biased by).
+- The practical intervals resample the 21 models only. All models share the 180 test references and the starting
+  noises; pairing within a model removes most of that, but the intervals (the theory constant's especially,
+  since its λ is nearly 1) are somewhat too narrow, and test features were not stored to check.
+- The equivalence bootstrap originally counted duplicated resampled rows as distinct pairs, which biased each
+  resampled KID upward. After the fix (commit 8b02a9c) the per-condition p moved for center (0.64 to 0.645) and
+  m_high (0.98 to 0.985); no pass/fail and no other reported number changed.
+- The n-axis correlation (ρ = +0.84) is strongly opposite to the prediction, not flat; whether the design can
+  test the prediction is separate (see above).
 - The tuned λ and the best λ use tuning noise; all reported values use test noise, but the same 21 models
   throughout.
 - Environment: numpy 2.5.4, scipy 1.18.1, pandas 3.1.1, torch 2.15.0+cu132; permutation seed 0 (10,000
   permutations), bootstrap seed 0 (200 resamples; 2,000 for the practical intervals); tuning noise seed 2,
-  test noise seed 3; analysis code commit 3d889bb (`tests.json`).
+  test noise seed 3; analysis code commit 3c9c406 plus the bootstrap fix, which is commit 8b02a9c (`tests.json` records 3c9c406).

@@ -18,8 +18,8 @@ JUDGES = Path("results/celeba/judges")
 BLOND, MALE = 9, 20
 
 
-def cells_of(attrs):
-    return cell_index(attrs[:, [BLOND, MALE]])
+def cells_of(attrs, cols=(BLOND, MALE)):
+    return cell_index(attrs[:, list(cols)])
 
 
 def cell_metrics(pred_cell, true_cell):
@@ -282,11 +282,11 @@ def run_clip():
     print("clip_zeroshot val", json.dumps(metrics), flush=True)
 
 
-def load_split(split, path="data/celeba/celeba64.npz"):
+def load_split(split, path="data/celeba/celeba64.npz", cols=(BLOND, MALE)):
     d = np.load(path)
     rows = np.nonzero(d["split"] == SPLITS[split])[0]
     images = torch.from_numpy(d["images"][rows]).permute(0, 3, 1, 2).contiguous()
-    return images, cells_of(d["attrs"][rows])
+    return images, cells_of(d["attrs"][rows], cols)
 
 
 def label_noise_grid(images, out_png, title, max_images=64, seed=0):

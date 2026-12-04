@@ -31,10 +31,10 @@ N_BLOND_MEN = 1387  # all of them, in the reference pools
 REFS = {"ref_r1": 2001, "ref_r2": 2002}
 
 
-def build_pool(cells, train_idx, m, n_A, n_B, rng):
+def build_pool(cells, train_idx, m, n_A, n_B, rng, n_neither=N_NEITHER):
     """Each cell drawn without replacement from the train images of that cell."""
     pool = {}
-    for name, cell, n in (("ab", 3, m), ("a_only", 1, n_A), ("b_only", 2, n_B), ("neither", 0, N_NEITHER)):
+    for name, cell, n in (("ab", 3, m), ("a_only", 1, n_A), ("b_only", 2, n_B), ("neither", 0, n_neither)):
         eligible = train_idx[cells[train_idx] == cell]
         if n > len(eligible):
             raise ValueError(f"{name}: need {n} images, only {len(eligible)} in the train split")

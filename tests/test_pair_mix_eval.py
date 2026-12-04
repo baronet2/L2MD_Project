@@ -6,7 +6,7 @@ import torch
 
 from celebaflow.fid import kid, kid_bootstrap_se, kid_full
 from celebaflow.guidance_mix import mix_velocity, terms
-from celebaflow.pair_mix_eval import done_cells, nn_ratio, parse_args, save_cell_samples, theory_lambdas
+from celebaflow.pair_mix_eval import ROOT, done_cells, nn_ratio, pair_paths, parse_args, save_cell_samples, theory_lambdas
 from tests.test_guidance_mix import stub_model
 
 
@@ -97,3 +97,32 @@ def test_theory_lambdas_fails_when_replicates_are_not_1_to_R(tmp_path):
     (tmp_path / "center.json").write_text(json.dumps({k: v for k, v in moments.items() if k != "reps"}))
     with pytest.raises(ValueError, match="not 1..R"):  # moments written before reps were recorded
         theory_lambdas("center", 1, tmp_path)
+
+
+def test_pair_eval_paths_per_w():
+    out4 = pair_paths("bangs_male", "bangs_male_r2", 4.0)["out"]
+    assert out4 == ROOT / "eval" / "bangs_male_r2" / "w4"
+    assert out4 != pair_paths("bangs_male", "bangs_male_r2", 1.0)["out"]
+
+
+def test_pair_paths_contain_mix_pairs():
+    for v in pair_paths("bangs_male", "bangs_male_r2", 4.0).values():
+        assert "mix_pairs" in str(v)
+
+
+def test_pair_mode_needs_one_w_without_out():
+    base = ["--model", "bangs_male_r1"]
+    with pytest.raises(SystemExit):
+        parse_args(["--pair", "bangs_male", *base])
+    with pytest.raises(SystemExit):
+        parse_args(["--pair", "bangs_male", *base, "--ws", "1,2"])
+    parse_args(["--pair", "bangs_male", *base, "--ws", "2"])
+    parse_args(["--pair", "bangs_male", *base, "--ws", "1,2", "--out", "x"])
+    parse_args(base)
+
+
+def test_theory_clip_two(tmp_path):
+    moments = {"reps": [1], "lambda_star_loo": [1.8], "lambda_star_t": [0.9] * 20, "lambda_star_t_loo": [[1.8] * 20]}
+    (tmp_path / "bangs_male.json").write_text(json.dumps(moments))
+    assert theory_lambdas("bangs_male", 1, tmp_path, lam_max=2.0)[0] == pytest.approx(1.8)
+    assert theory_lambdas("bangs_male", 1, tmp_path)[0] == 1.5

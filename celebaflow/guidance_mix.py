@@ -68,3 +68,7 @@ METHODS: dict[str, float | None] = {
     "theory_const": None,
     "theory_sched": None,
 }
+
+# Constant lam on a fine grid, plus the two theory methods.
+FINE_LAMS = [i / 8 for i in range(13)] + [1.75, 2.0]
+FINE_METHODS: dict[str, float | None] = {f"lam{l:g}": l for l in FINE_LAMS} | {"theory_const": None, "theory_sched": None}

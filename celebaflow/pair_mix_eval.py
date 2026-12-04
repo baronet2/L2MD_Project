@@ -16,8 +16,9 @@ import torch
 from celebaflow.bias_variance import TS
 from celebaflow.data import to_uint8
 from celebaflow.fid import Inception, kid_bootstrap_se, kid_full
-from celebaflow.guidance_mix import METHODS, mix_velocity, schedule_from_grid
+from celebaflow.guidance_mix import FINE_METHODS, METHODS, mix_velocity, schedule_from_grid
 from celebaflow.judge import load_judge, load_split
+from celebaflow.pair_sets import ROOT, pair_cols, sets_dir
 from celebaflow.sample import generate
 from celebaflow.unet import load_ema
 
@@ -26,6 +27,21 @@ WS = [1, 2, 4, 8]
 COLUMNS = ["model", "condition", "rep", "method", "lam", "w", "noise", "n", "kid", "kid_se", "hit", "hit_real", "nn_ratio"]
 AB = 3
 LAMBDA_MAX = 1.5
+PAIR_LAMBDA_MAX = 2.0
+
+
+def pair_paths(pair, model, w):
+    """Every path a pair-mode run reads or writes. The output directory is per (model, w) so the four
+    weights of one model can run at once without appending to the same cells.csv."""
+    return {
+        "ckpt": ROOT / "models" / model / "last.pt",
+        "sets": sets_dir(pair),
+        "val": sets_dir(pair) / "val.npz",
+        "model_set": sets_dir(pair) / f"{model}.npz",
+        "moments": ROOT / "moments",
+        "judge": ROOT / "judges" / pair,
+        "out": ROOT / "eval" / model / f"w{w:g}",
+    }
 
 
 def nn_ratio(f_samples, f_train_joint, f_val_ab):
@@ -42,7 +58,7 @@ def parse_model_name(name):
     return condition, int(rep)
 
 
-def theory_lambdas(condition, rep, moments_dir=MIX / "moments"):
+def theory_lambdas(condition, rep, moments_dir=MIX / "moments", lam_max=LAMBDA_MAX):
     """(lam for theory_const, lam(t) for theory_sched), from the raw leave-one-out moments; None where missing or NaN."""
     path = Path(moments_dir) / f"{condition}.json"
     if not path.exists():
@@ -56,14 +72,14 @@ def theory_lambdas(condition, rep, moments_dir=MIX / "moments"):
     const = None
     loo = m["lambda_star_loo"][rep - 1]
     if np.isfinite(loo):
-        const = float(np.clip(loo, 0, LAMBDA_MAX))
+        const = float(np.clip(loo, 0, lam_max))
     else:
         print(f"lambda_star_loo is NaN for {condition} rep {rep}: skipping theory_const", flush=True)
     # lambda*(t) from the other replicates, like theory_const.
     per_t = np.array(m["lambda_star_t_loo"][rep - 1])
     sched = None
     if np.isfinite(per_t).all():
-        sched = schedule_from_grid(TS, np.clip(per_t, 0, LAMBDA_MAX))
+        sched = schedule_from_grid(TS, np.clip(per_t, 0, lam_max))
     else:
         print(f"lambda_star_t_loo has NaN for {condition} rep {rep}: skipping theory_sched", flush=True)
     return const, sched
@@ -101,11 +117,13 @@ def save_cell_samples(out, tag, noise, samples, k):
 
 def parse_args(argv=None):
     ap = argparse.ArgumentParser()
+    ap.add_argument("--pair", help="attribute pair name (PAIRS or SPARES in celebaflow.pair_sets); takes paths, judge, "
+                    "references and methods from results/celeba/mix_pairs")
     ap.add_argument("--model", required=True, help="name such as center_r3 (condition center, rep 3)")
     ap.add_argument("--ckpt", help="checkpoint to use instead of the models directory")
     ap.add_argument("--condition")
     ap.add_argument("--rep", type=int)
-    ap.add_argument("--methods", help="comma-separated subset of METHODS")
+    ap.add_argument("--methods", help="comma-separated subset of METHODS (FINE_METHODS with --pair)")
     ap.add_argument("--ws", help="comma-separated subset of the weights")
     ap.add_argument("--n_tune", type=int, default=500)
     ap.add_argument("--n_test", type=int, default=1000)
@@ -117,7 +135,10 @@ def parse_args(argv=None):
     ap.add_argument("--compile", action="store_true", help="torch.compile the model before sampling")
     ap.add_argument("--save_samples", type=int, default=0,
                     help="save the first K images of every cell to <out>/samples/<method>_w<w>_<noise>.npy")
-    return ap.parse_args(argv)
+    args = ap.parse_args(argv)
+    if args.pair and not args.out and (not args.ws or len(args.ws.split(",")) != 1):
+        ap.error("--pair without --out needs exactly one --ws value")
+    return args
 
 
 def main():
@@ -127,9 +148,16 @@ def main():
     if condition is None or rep is None:
         parsed_condition, parsed_rep = parse_model_name(args.model)
         condition, rep = condition or parsed_condition, rep or parsed_rep
-    methods = args.methods.split(",") if args.methods else list(METHODS)
+    all_methods = FINE_METHODS if args.pair else METHODS
+    methods = args.methods.split(",") if args.methods else list(all_methods)
     ws = [float(w) for w in args.ws.split(",")] if args.ws else WS
-    out = Path(args.out or MIX / "eval" / args.model)
+    if args.pair:
+        paths = pair_paths(args.pair, args.model, ws[0])
+        out = Path(args.out or paths["out"])
+        lam_max = PAIR_LAMBDA_MAX
+    else:
+        out = Path(args.out or MIX / "eval" / args.model)
+        lam_max = LAMBDA_MAX
     csv_path = out / "cells.csv"
     sizes = {"tune": args.n_tune, "test": args.n_test}
     done = done_cells(csv_path, sizes)  # fail before loading anything if the directory holds another run
@@ -137,26 +165,35 @@ def main():
         (out / sub).mkdir(parents=True, exist_ok=True)
 
     dev = "cuda"
-    model, _ = load_ema(args.ckpt or MIX / "models" / args.model / "last.pt")
+    model, _ = load_ema(args.ckpt or (paths["ckpt"] if args.pair else MIX / "models" / args.model / "last.pt"))
     if args.compile:
         model = torch.compile(model)
-    judge = load_judge(args.judge or Path("results/celeba/judges/selected.txt").read_text().strip())
+    if args.pair:
+        judge = load_judge(args.judge or paths["judge"])
+    else:
+        judge = load_judge(args.judge or Path("results/celeba/judges/selected.txt").read_text().strip())
     inc = Inception(dev)
-    theory_const, theory_sched = theory_lambdas(condition, rep, args.moments)
+    theory_const, theory_sched = theory_lambdas(condition, rep, args.moments, lam_max)
 
-    images = np.load(args.data)["images"]  # (N, 64, 64, 3) uint8
+    data = np.load(args.data)
+    images = data["images"]  # (N, 64, 64, 3) uint8
 
     def take(idx):
         return torch.from_numpy(images[idx]).permute(0, 3, 1, 2).contiguous()
 
-    val_ab = take(np.load(MIX / "sets" / "val.npz")["joint"])
-    test_images, test_cells = load_split("test")
+    if args.pair:
+        val_ab = take(np.load(paths["val"])["joint"])
+        test_images, test_cells = load_split("test", args.data, pair_cols(data["attr_names"], args.pair))
+        sets_path = paths["model_set"]
+    else:
+        val_ab = take(np.load(MIX / "sets" / "val.npz")["joint"])
+        test_images, test_cells = load_split("test")
+        sets_path = MIX / "sets" / f"{args.model}.npz"
     refs = {"tune": val_ab, "test": test_images[test_cells == AB]}
     seeds = {"tune": 2, "test": 3}
     ref_feats = {k: inc.features(v) for k, v in refs.items()}
     hit_real = {k: float((judge(v).argmax(1) == AB).mean()) for k, v in refs.items()}
 
-    sets_path = MIX / "sets" / f"{args.model}.npz"
     f_train_joint = f_val_ab = None
     if sets_path.exists():
         f_train_joint = inc.features(take(np.load(sets_path)["ab"]))

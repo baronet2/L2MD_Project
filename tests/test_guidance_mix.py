@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-from celebaflow.guidance_mix import METHODS, mix_velocity, schedule_from_grid, state_velocity, terms
+from celebaflow.guidance_mix import FINE_LAMS, FINE_METHODS, METHODS, mix_velocity, schedule_from_grid, state_velocity, terms
 from celebaflow.sample import model_velocity
 from celebaflow.unet import UNet
 
@@ -111,3 +111,17 @@ def test_methods_table_has_expected_entries():
     assert METHODS["mix0.5"] == 0.5
     assert METHODS["theory_const"] is None
     assert METHODS["theory_sched"] is None
+
+
+def test_fine_methods():
+    assert len(FINE_METHODS) == 17
+    assert FINE_METHODS["lam0"] == 0.0 and FINE_METHODS["lam2"] == 2.0
+    assert FINE_METHODS["lam0.125"] == 0.125 and FINE_METHODS["lam1.75"] == 1.75
+    assert np.allclose(np.diff(FINE_LAMS[:13]), 0.125) and FINE_LAMS[12] == 1.5
+
+
+def test_lam_two_is_not_shortcut():
+    m = stub_model()
+    x = torch.randn(2, 3, 4, 4)
+    v0, J, P = terms(m, x, 0.3)
+    assert torch.allclose(mix_velocity(m, 2.0, 2.0)(x, 0.3), v0 + 2.0 * (2.0 * J - P))

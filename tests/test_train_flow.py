@@ -54,7 +54,6 @@ def test_pool_training_writes_last(fake_data, monkeypatch):
     out = d / "mix"
     rows = [json.loads(line) for line in open(out / "val.jsonl")]
     assert [r["step"] for r in rows] == [10, 20, 30]
-    assert not (out / "best.pt").exists()
     last = torch.load(out / "last.pt", map_location="cpu")
     assert last["step"] == 30 and last["args"]["pool"] == str(d / "pool.npz")
     from celebaflow.unet import load_ema

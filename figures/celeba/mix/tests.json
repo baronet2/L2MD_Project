@@ -37,7 +37,7 @@
    "p_definition": "p = min(1, 2*p_(6)) over 7 conditions with data; p_c is the share of bootstrap spreads above 0.25, p_(6) the 6th-smallest p_c. Bonferroni over the 1 conditions allowed to fail. A condition with no data has no p_c.",
    "per_condition": {
     "center": {
-     "p": 0.64,
+     "p": 0.645,
      "pass": false
     },
     "m_low": {
@@ -45,7 +45,7 @@
      "pass": false
     },
     "m_high": {
-     "p": 0.98,
+     "p": 0.985,
      "pass": false
     },
     "n_low": {
@@ -164,6 +164,6 @@
   "tune_noise_seed": 2,
   "test_noise_seed": 3,
   "pandas": "3.1.1",
-  "git_commit": "3d889bb638e3bfa760389c67068c2707ad8e3caa"
+  "git_commit": "3c9c4063b00440bb809a9c69d0f449596718b049"
  }
 }

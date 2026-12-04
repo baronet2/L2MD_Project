@@ -1,7 +1,7 @@
 ,p,pass
-center,0.64,False
+center,0.645,False
 m_low,0.465,False
-m_high,0.98,False
+m_high,0.985,False
 n_low,0.945,False
 n_high,0.23,False
 A_scarce,0.075,False

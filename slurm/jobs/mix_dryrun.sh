@@ -1,6 +1,6 @@
 #!/bin/bash
-# Task 12: dry run of moments (Task 9), evaluation (Task 10), analysis (Task 11) and one short training
-# run (Task 7) on the old Ethan-config models, before any stage-2 training. Everything goes under
+# Dry run of moments, evaluation, analysis and one short training
+# run on the old Ethan-config models, before any stage-2 training. Everything goes under
 # results/celeba/mix/dryrun/. Each log line starts with a Unix timestamp, so timings are read from the logs.
 #   sbatch --account=torch_pr_352_courant --gres=gpu:1 --constraint="b200|h200|h100|l40s|rtx6000" --mem=24G \
 #       --cpus-per-task=8 --time=03:00:00 slurm/run.sh bash slurm/jobs/mix_dryrun.sh

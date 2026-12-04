@@ -93,7 +93,7 @@ def load_judge(name):
     if kind == "clip_zeroshot":
         text_feats = torch.load(folder / "text_feats.pt").numpy()
         return load_clip_judge(lambda f: zero_shot(f, text_feats))
-    raise NotImplementedError(f"judge kind {kind!r} is not implemented yet")
+    raise NotImplementedError(f"judge kind {kind!r} is not a known judge kind")
 
 
 def load_prior_rule(folder):

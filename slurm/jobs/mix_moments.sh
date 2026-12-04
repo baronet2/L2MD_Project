@@ -1,5 +1,5 @@
 #!/bin/bash
-# Moments of the J and P guidance fields for every trained condition (Task 9): tests, then the CLI.
+# Moments of the J and P guidance fields for every trained condition: tests, then the CLI.
 #   sbatch --account=torch_pr_352_courant --gres=gpu:1 --mem=24G --cpus-per-task=8 --time=01:00:00 slurm/run.sh bash slurm/jobs/mix_moments.sh
 set -euo pipefail
 python -m pytest -q tests/test_bias_variance.py

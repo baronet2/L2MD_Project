@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from celebaflow.fid import kid_full
+from celebaflow.fid import kid_full, poly_kernel, weighted_mmd2
 from celebaflow.mix_plots import (CANDIDATES, CONDITIONS, LAMS, best_lambda_kid, boot_best_lambda, equivalence_spread, holm,
                                   matched_hit, paired_boot_ci, rising_branch, run_tests, spearman_perm)
 
@@ -69,16 +69,38 @@ def test_paired_boot_ci_known_shift():
     assert lo < 0.5 < hi and lo > 0
 
 
-def test_boot_best_lambda_matches_kid_full_on_resampled_rows():
+def duplicate_aware_mmd2(x, y, gi, ri, kernel):
+    """Reference implementation: loop over resampled index pairs, skipping pairs of copies of the same row."""
+    def within(rows, idx):
+        pairs = [kernel(rows[i], rows[j]) for i in idx for j in idx if i != j]
+        return np.mean(pairs)
+    cross = np.mean([kernel(x[i], y[j]) for i in gi for j in ri])
+    return within(x, gi) + within(y, ri) - 2 * cross
+
+
+def test_boot_best_lambda_matches_duplicate_aware_kid_on_resampled_rows():
     rng = np.random.default_rng(1)
-    feats = {lam: rng.normal(lam, 1, size=(30, 6)) for lam in LAMS}
-    ref = rng.normal(0.8, 1, size=(20, 6))
+    feats = {lam: rng.normal(lam, 1, size=(12, 6)) for lam in LAMS}
+    ref = rng.normal(0.8, 1, size=(8, 6))
     got = boot_best_lambda(feats, ref, n_boot=3, seed=5)
+    kernel = lambda a, b: (a @ b / 6 + 1) ** 3
     draw = np.random.default_rng(5)
     for b in range(3):
-        gi, ri = draw.integers(0, 30, 30), draw.integers(0, 20, 20)
-        kids = np.array([kid_full(feats[lam][gi], ref[ri]) for lam in LAMS])
+        gi, ri = draw.integers(0, 12, 12), draw.integers(0, 8, 8)
+        kids = np.array([duplicate_aware_mmd2(feats[lam], ref, gi, ri, kernel) for lam in LAMS])
         assert got[b] == pytest.approx(best_lambda_kid(LAMS, kids))
+
+
+def test_bootstrap_kid_has_no_duplicate_bias():
+    # the bootstrap mean of the unbiased MMD^2 must stay near the estimate on the original rows
+    # (counting duplicated rows as distinct pairs adds about 2 * mean(k(x, x)) / n, roughly 0.08 here)
+    rng = np.random.default_rng(3)
+    x, y = rng.normal(size=(200, 8)), rng.normal(size=(200, 8))
+    kxx, kyy, kxy = poly_kernel(x, x), poly_kernel(y, y), poly_kernel(x, y)
+    draw = np.random.default_rng(4)
+    vals = [weighted_mmd2(kxx, kyy, kxy, np.bincount(draw.integers(0, 200, 200), minlength=200),
+                          np.bincount(draw.integers(0, 200, 200), minlength=200)) for _ in range(300)]
+    assert abs(np.mean(vals) - kid_full(x, y)) < 0.01
 
 
 def test_cli_runs_with_missing_conditions(tmp_path, monkeypatch):

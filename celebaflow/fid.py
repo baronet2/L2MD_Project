@@ -90,15 +90,24 @@ def kid_full(f_gen, f_ref):
     return float(mmd2_from_kernels(kxx, kyy, kxy))
 
 
+def weighted_mmd2(kxx, kyy, kxy, c, d):
+    """Unbiased MMD^2 of a resample in which row i of x appears c[i] times and row j of y appears d[j] times.
+    Pairs of copies of the same row are excluded from the within-set means, like the diagonal in the unweighted
+    estimator; otherwise every duplicated row adds its k(x, x) as if it were a pair of distinct points."""
+    def within(k, w):
+        return (w @ k @ w - (w * w) @ np.diag(k)) / (w.sum() ** 2 - (w * w).sum())
+    return within(kxx, c) + within(kyy, d) - 2 * (c @ kxy @ d) / (c.sum() * d.sum())
+
+
 def kid_bootstrap_se(f_gen, f_ref, n_boot=200, seed=0):
-    """Standard deviation of kid_full over resamples of the reference rows (with replacement).
-    A duplicated reference row sits off the diagonal of kyy, which biases each resample slightly; fine for an SE."""
+    """Standard deviation of kid_full over resamples of the reference rows (with replacement)."""
     rng = np.random.default_rng(seed)
     kxx, kyy, kxy = poly_kernel(f_gen, f_gen), poly_kernel(f_ref, f_ref), poly_kernel(f_gen, f_ref)
+    ones = np.ones(len(f_gen))
     vals = []
     for _ in range(n_boot):
-        idx = rng.integers(0, len(f_ref), len(f_ref))
-        vals.append(mmd2_from_kernels(kxx, kyy[np.ix_(idx, idx)], kxy[:, idx]))
+        d = np.bincount(rng.integers(0, len(f_ref), len(f_ref)), minlength=len(f_ref))
+        vals.append(weighted_mmd2(kxx, kyy, kxy, ones, d))
     return float(np.std(vals, ddof=1))
 
 

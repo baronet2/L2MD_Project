@@ -3,7 +3,7 @@
     python -m celebaflow.mix_plots [--eval_root results/celeba/mix/eval] [--moments results/celeba/mix/moments]
                                    [--fig_dir figures/celeba/mix]
 
-Reads every eval/<model>/cells.csv (Task 10) and moments/<condition>.json (Task 9). Writes tests.json, csv
+Reads every eval/<model>/cells.csv and moments/<condition>.json. Writes tests.json, csv
 tables, the main-result grid (kid_hit_grid.csv) and figures to fig_dir. Missing conditions or theory cells are skipped and listed in tests.json.
 """
 import argparse
@@ -22,7 +22,7 @@ import torch
 from scipy.stats import rankdata
 
 from celebaflow.bias_variance import CONDITIONS, TS
-from celebaflow.fid import poly_kernel
+from celebaflow.fid import poly_kernel, weighted_mmd2
 from celebaflow.independence_plots import AQUA, BLUE, GRID, MUTED, ORANGE
 
 WS_MAIN = [1, 2, 4, 8]
@@ -48,8 +48,11 @@ def best_lambda_kid(lams, kids):
 
 
 def rising_branch(ws, kids):
-    """True from the KID-minimizing w onward (ws ascending)."""
-    return np.arange(len(kids)) >= np.argmin(kids)
+    """True from the KID-minimizing w onward, for points in order of ascending ws."""
+    ws, kids = np.asarray(ws), np.asarray(kids)
+    if (np.diff(ws) <= 0).any():
+        raise ValueError("ws must be strictly ascending")
+    return ws >= ws[np.argmin(kids)]
 
 
 def matched_hit(ws, kids, hits, target):
@@ -127,9 +130,7 @@ def boot_best_lambda(feats_by_lam, f_ref, n_boot=200, seed=0):
     for b in range(n_boot):
         c = np.bincount(rng.integers(0, n, n), minlength=n)
         d = np.bincount(rng.integers(0, m, m), minlength=m)
-        yy = (d @ kyy @ d - d @ np.diag(kyy)) / (m * (m - 1))
-        kids = [(c @ kxx[lam] @ c - c @ np.diag(kxx[lam])) / (n * (n - 1)) + yy - 2 * (c @ kxy[lam] @ d) / (n * m)
-                for lam in lams]
+        kids = [weighted_mmd2(kxx[lam], kyy, kxy[lam], c, d) for lam in lams]
         out[b] = best_lambda_kid(lams, np.array(kids))
     return out
 
@@ -351,8 +352,11 @@ def practical_table(cells):
         targets = {}
         for w in (4, 8):
             at_w = product[product.w == w]
-            on_branch = len(at_w) and rising_branch(product.w.to_numpy(), product.kid.to_numpy())[product.w.to_numpy() == w][0]
-            targets[w] = at_w.kid.iloc[0] if on_branch else float("nan")
+            targets[w] = float("nan")
+            if not at_w.empty:
+                on_branch = rising_branch(product.w.to_numpy(), product.kid.to_numpy())
+                if on_branch[product.w.to_numpy() == w][0]:
+                    targets[w] = at_w.kid.iloc[0]
 
         def metrics(method):
             c = curve(method)

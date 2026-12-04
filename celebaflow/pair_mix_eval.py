@@ -121,6 +121,13 @@ def save_cell_samples(out, tag, noise, samples, k):
     np.save(out / "samples" / f"{tag}_{noise}.npy", samples[:k].permute(0, 2, 3, 1).numpy())
 
 
+def method_table(args):
+    """Method name -> constant lam (None for the theory methods, whose lam comes from the moments)."""
+    if args.lams:
+        return {f"lam{l:g}": l for l in (float(x) for x in args.lams.split(","))}
+    return FINE_METHODS if args.pair else METHODS
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--pair", help="attribute pair name (PAIRS or SPARES in celebaflow.pair_sets); takes paths, judge, "
@@ -130,6 +137,8 @@ def parse_args(argv=None):
     ap.add_argument("--condition")
     ap.add_argument("--rep", type=int)
     ap.add_argument("--methods", help="comma-separated subset of METHODS (FINE_METHODS with --pair)")
+    ap.add_argument("--lams", help="comma-separated constant lambdas; replaces the method table with lam<l> methods "
+                    "(no theory methods). Without --pair, --out is required so results/celeba/mix/eval is never appended to")
     ap.add_argument("--ws", help="comma-separated subset of the weights")
     ap.add_argument("--n_tune", type=int, default=500)
     ap.add_argument("--n_test", type=int, default=1000)
@@ -144,6 +153,8 @@ def parse_args(argv=None):
     args = ap.parse_args(argv)
     if args.pair and not args.out and (not args.ws or len(args.ws.split(",")) != 1):
         ap.error("--pair without --out needs exactly one --ws value")
+    if args.lams and not args.pair and not args.out:
+        ap.error("--lams without --pair needs --out (the default directory belongs to the first study)")
     return args
 
 
@@ -154,7 +165,7 @@ def main():
     if condition is None or rep is None:
         parsed_condition, parsed_rep = parse_model_name(args.model)
         condition, rep = condition or parsed_condition, rep or parsed_rep
-    all_methods = FINE_METHODS if args.pair else METHODS
+    all_methods = method_table(args)
     methods = args.methods.split(",") if args.methods else list(all_methods)
     ws = [float(w) for w in args.ws.split(",")] if args.ws else WS
     if args.pair:
@@ -179,7 +190,10 @@ def main():
     else:
         judge = load_judge(args.judge or Path("results/celeba/judges/selected.txt").read_text().strip())
     inc = Inception(dev)
-    theory_const, theory_sched = theory_lambdas(condition, rep, moments_dir(args), lam_max)
+    if any(all_methods[m] is None for m in methods):
+        theory_const, theory_sched = theory_lambdas(condition, rep, moments_dir(args), lam_max)
+    else:
+        theory_const = theory_sched = None
 
     data = np.load(args.data)
     images = data["images"]  # (N, 64, 64, 3) uint8
@@ -211,7 +225,7 @@ def main():
         g = torch.Generator().manual_seed(seeds[noise])
         x0 = torch.randn(sizes[noise], 3, 64, 64, generator=g).to(dev)  # CPU draw: same x0 on every machine
         for method in methods:
-            lam = METHODS[method]
+            lam = all_methods[method]
             if method == "theory_const":
                 lam = theory_const
                 if lam is None:

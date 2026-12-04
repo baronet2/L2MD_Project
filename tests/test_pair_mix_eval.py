@@ -5,8 +5,8 @@ import pytest
 import torch
 
 from celebaflow.fid import kid, kid_bootstrap_se, kid_full
-from celebaflow.guidance_mix import mix_velocity, terms
-from celebaflow.pair_mix_eval import MIX, ROOT, done_cells, moments_dir, nn_ratio, pair_paths, parse_args, save_cell_samples, theory_lambdas
+from celebaflow.guidance_mix import FINE_METHODS, METHODS, mix_velocity, terms
+from celebaflow.pair_mix_eval import MIX, ROOT, done_cells, method_table, moments_dir, nn_ratio, pair_paths, parse_args, save_cell_samples, theory_lambdas
 from tests.test_guidance_mix import stub_model
 
 
@@ -134,3 +134,23 @@ def test_moments_dir_by_mode():
     assert moments_dir(pair) == ROOT / "moments"
     explicit = parse_args(["--pair", "bangs_male", "--model", "bangs_male_r1", "--ws", "1", "--moments", "m"])
     assert str(moments_dir(explicit)) == "m"
+
+
+def test_method_table_by_mode():
+    assert method_table(parse_args(["--model", "center_r1"])) == METHODS
+    pair = parse_args(["--pair", "bangs_male", "--model", "bangs_male_r1", "--ws", "1"])
+    table = method_table(pair)
+    assert table == FINE_METHODS
+    assert all(table[m] is None or isinstance(table[m], float) for m in table)  # every lookup main does succeeds
+
+
+def test_lams_table_and_methods_filter():
+    args = parse_args(["--model", "center_r1", "--lams", "1.25,4", "--out", "x"])
+    assert method_table(args) == {"lam1.25": 1.25, "lam4": 4.0}
+    pair = parse_args(["--pair", "bangs_male", "--model", "bangs_male_r1", "--ws", "1", "--lams", "2,3"])
+    assert method_table(pair) == {"lam2": 2.0, "lam3": 3.0}
+
+
+def test_lams_without_out_or_pair_exits():
+    with pytest.raises(SystemExit):
+        parse_args(["--model", "center_r1", "--lams", "1.25,4"])

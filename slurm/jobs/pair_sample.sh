@@ -8,5 +8,5 @@ export PYTHONPATH=/scratch/sl11412/pylibs/open_clip   # the CLIP judge needs ope
 read -r PAIR MODEL <<< "$(sed -n "${SLURM_ARRAY_TASK_ID:?run as an array task}p" results/celeba/mix_pairs/sample_tasks.txt)"
 [[ -n "${MODEL:-}" ]] || { echo "no task line $SLURM_ARRAY_TASK_ID in results/celeba/mix_pairs/sample_tasks.txt" >&2; exit 1; }
 for W in 1 2 4 8; do
-  python -u -m celebaflow.pair_mix_eval --pair "$PAIR" --model "$MODEL" --ws "$W" --save_samples 8 --compile
+  python -u -m celebaflow.pair_mix_eval --pair "$PAIR" --model "$MODEL" --ws "$W" --n_tune 0 --save_samples 8 --compile
 done

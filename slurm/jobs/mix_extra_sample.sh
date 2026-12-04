@@ -7,6 +7,6 @@ set -euo pipefail
 export PYTHONPATH=/scratch/sl11412/pylibs/open_clip   # the CLIP judge needs open_clip
 CONDITION=${1:?usage: mix_extra_sample.sh <condition>}
 for MODEL in $(grep "^${CONDITION}_r" results/celeba/mix/sets/tasks.txt); do
-  python -u -m celebaflow.pair_mix_eval --model "$MODEL" --ws 1,2,4,8 --lams 1.25,1.75,2,3,4 \
+  python -u -m celebaflow.pair_mix_eval --model "$MODEL" --ws 1,2,4,8 --lams 1.25,1.75,2,3,4 --n_tune 0 \
       --out results/celeba/mix_extra/eval/$MODEL --save_samples 8 --compile
 done

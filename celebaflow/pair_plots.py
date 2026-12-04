@@ -19,7 +19,7 @@ from celebaflow.guidance_mix import FINE_LAMS
 from celebaflow.independence_plots import BLUE, GRID, MUTED
 from celebaflow.mix_plots import (IMG, SAMPLE_GAP, TILE_COLS, TILE_ROWS, W_COLORS, git_commit, holm, jsonable,
                                   sample_mosaic, save_with_caption, spread_labels, spearman_perm)
-from celebaflow.pair_sets import LOG_LIFT, PAIRS, ROOT
+from celebaflow.pair_sets import LOG_LIFT, PAIRS, ROOT, SPARE_FOR
 
 FIG_DIR = Path("figures/celeba/mix_pairs")
 WS = [1, 2, 4, 8]
@@ -218,6 +218,23 @@ def judge_results(judges_dir):
     return out
 
 
+def choose_pairs(have_cells, judges):
+    """(pairs analysed, spares used, spares left out). A spare stands in for its main pair when the main pair
+    has no cells or its judge failed the gate; if both have cells and the judge passed, the main pair is used."""
+    pairs, spares_used, spare_unused = [], [], []
+    for main_pair in PAIRS:
+        spare = next((s for s, m in SPARE_FOR.items() if m == main_pair), None)
+        failed = judges.get(main_pair, {}).get("passes_gate") is False
+        if spare in have_cells and (main_pair not in have_cells or failed):
+            pairs.append(spare)
+            spares_used.append(spare)
+        elif main_pair in have_cells:
+            pairs.append(main_pair)
+            if spare in have_cells:
+                spare_unused.append(spare)
+    return pairs, spares_used, spare_unused
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--eval_root", type=Path, default=ROOT / "eval")
@@ -233,11 +250,13 @@ def main(argv=None):
     if cells.empty:
         raise SystemExit(f"no cells.csv under {args.eval_root}")
     args.fig_dir.mkdir(parents=True, exist_ok=True)
-    have_cells = set(cells.condition)
-    pairs = [p for p in PAIRS if p in have_cells]
+    judges = judge_results(args.judges)
+    pairs, spares_used, spare_unused = choose_pairs(set(cells.condition), judges)
+    cells = cells[cells.condition.isin(pairs)]
     moments = load_moments(args.moments, pairs)
-    exclusions = {"no_cells": [p for p in PAIRS if p not in have_cells],
-                  "no_moments": [p for p in pairs if p not in moments], "no_samples": []}
+    exclusions = {"no_cells": [p for p in PAIRS if p not in set(cells.condition)],
+                  "no_moments": [p for p in pairs if p not in moments], "no_samples": [],
+                  "spare_unused": spare_unused}
 
     grid = kid_hit_grid(cells)
     best = best_lambda_table(cells, moments)
@@ -255,7 +274,7 @@ def main(argv=None):
     if moments:
         plot_lambda_star_t(moments, args.fig_dir / "lambda_star_t.png")
 
-    tests |= {"exclusions": exclusions, "judges": judge_results(args.judges), "git_commit": git_commit()}
+    tests |= {"exclusions": exclusions, "spares_used": spares_used, "judges": judges, "git_commit": git_commit()}
     with open(args.fig_dir / "tests.json", "w") as f:
         json.dump(jsonable(tests), f, indent=1)
     print(json.dumps(jsonable({k: tests[k] for k in ("primary", "secondary", "primary_sens", "exclusions")}), indent=1))

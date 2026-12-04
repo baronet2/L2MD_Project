@@ -91,3 +91,33 @@ def test_outputs_written(tmp_path, monkeypatch):
 def test_default_paths():
     args = pair_plots.parse_args([])
     assert all("mix_pairs" in str(p) for p in (args.eval_root, args.moments, args.judges, args.fig_dir))
+
+
+def run_main(tmp_path, monkeypatch, pairs):
+    monkeypatch.setattr(pair_plots, "WS", [1, 2])
+    root, fig = tmp_path / "root", tmp_path / "fig"
+    build_tree(root, pairs, [1, 2])
+    pair_plots.main(["--eval_root", str(root / "eval"), "--moments", str(root / "moments"),
+                     "--judges", str(root / "judges"), "--fig_dir", str(fig)])
+    return root, fig, json.load(open(fig / "tests.json"))
+
+
+def test_spare_replaces_missing_main_pair(tmp_path, monkeypatch):
+    _, fig, tests = run_main(tmp_path, monkeypatch, ["bangs_smile", "smile_straight"])
+    assert tests["spares_used"] == ["smile_straight"]
+    assert "black_smile" in tests["exclusions"]["no_cells"]
+    assert set(pd.read_csv(fig / "best_lambda.csv").pair) == {"bangs_smile", "smile_straight"}
+
+
+def test_spare_ignored_when_main_judge_passed(tmp_path, monkeypatch):
+    _, fig, tests = run_main(tmp_path, monkeypatch, ["black_smile", "smile_straight"])
+    assert tests["spares_used"] == [] and tests["exclusions"]["spare_unused"] == ["smile_straight"]
+    assert set(pd.read_csv(fig / "best_lambda.csv").pair) == {"black_smile"}
+
+
+def test_spare_used_when_main_judge_failed(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    build_tree(root, ["black_smile", "smile_straight"], [1, 2])
+    json.dump({"passes_gate": False}, open(root / "judges" / "black_smile" / "val_metrics.json", "w"))
+    pairs, used, unused = pair_plots.choose_pairs({"black_smile", "smile_straight"}, pair_plots.judge_results(root / "judges"))
+    assert (pairs, used, unused) == (["smile_straight"], ["smile_straight"], [])

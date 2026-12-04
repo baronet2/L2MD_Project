@@ -1,5 +1,6 @@
 """Blond x Male study, figures by guidance weight: test KID and test hit rate against w (one line per lambda,
-plus the theory schedule), and a sample grid per condition with 10 images per (lambda, w).
+plus the theory schedule), a sample grid per condition with 10 images per (lambda, w), and the theory lambda*(t)
+against the best constant lambda at each w (lambda*(t) itself has no w).
 
     python -m celebaflow.mix_by_w samples   # GPU or CPU; writes results/celeba/mix_by_w/samples_<condition>.npz
     python -m celebaflow.mix_by_w plot      # CPU; writes figures/celeba/mix_by_w/
@@ -20,6 +21,7 @@ import torch
 
 MIX = Path("results/celeba/mix")
 OUT = Path("results/celeba/mix_by_w")
+EXTRA = Path("results/celeba/mix_extra")  # extra constant lambdas on the first study's models
 FIGS = Path("figures/celeba/mix_by_w")
 CONDITIONS = ["center", "m_low", "m_high", "n_low", "n_high", "A_scarce", "B_scarce"]
 WS = [1, 2, 4, 8]
@@ -159,10 +161,56 @@ def plot_samples(condition, path, gap=6, rows_per_cell=2):
     plt.close(fig)
 
 
+def load_tune_constants():
+    """Tune-noise cells of every constant-lambda method: the first study's grid plus the extra lambdas, if run."""
+    paths = sorted(glob.glob(str(MIX / "eval" / "*" / "cells.csv")) + glob.glob(str(EXTRA / "eval" / "*" / "w*" / "cells.csv")))
+    cells = pd.concat([pd.read_csv(p) for p in paths])
+    return cells[(cells.noise == "tune") & ~cells.method.str.startswith("theory") & np.isfinite(cells.lam)]
+
+
+def best_constant_by_w(tune, condition):
+    """{w: (best lambda, censored)} from the replicate-mean tune KID over the constant-lambda grid."""
+    from celebaflow.pair_plots import best_lambda_fine
+    out = {}
+    for w in WS:
+        kid = tune[(tune.condition == condition) & (tune.w == w)].groupby("lam").kid.mean()
+        out[w] = best_lambda_fine(kid.index.values, kid.values)
+    return out
+
+
+def plot_lambda_star_t(condition, best, path):
+    from celebaflow.bias_variance import TS
+    import json
+    m = json.load(open(MIX / "moments" / f"{condition}.json"))
+    fig, ax = plt.subplots(figsize=(5.2, 4.3))
+    w_colors = [LAMBDA_COLORS[i] for i in (1, 2, 4, 5)]
+    for w, color in zip(WS, w_colors):
+        lam, censored = best[w]
+        text = f"best constant λ, w = {w}: " + (f"≥ {lam:g} (grid edge)" if censored else f"{lam:.2f}")
+        ax.axhline(lam, color=color, lw=1.0, ls="--", label=text)
+    ax.plot(TS, m["lambda_star_t"], color=SCHED_COLOR, marker="*", ms=6, lw=1.4,
+            label=f"theory λ̂*(t)  (constant λ̂* = {m['lambda_star']:.2f})")
+    ax.set_xlim(0, 1)
+    top = max([1.05] + [best[w][0] for w in WS])
+    ax.set_ylim(0, top * 1.08)
+    ax.set_xlabel("flow time t (0 = noise, 1 = data)", color=TEXT)
+    ax.set_ylabel("λ  (0 = product, 1 = joint)", color=TEXT)
+    ax.grid(True, color=GRID, lw=0.6)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    ax.tick_params(colors=TEXT, labelsize=8)
+    ax.legend(fontsize=7, frameon=False, loc="lower left")
+    fig.tight_layout()
+    fig.savefig(path, dpi=DPI)
+    plt.close(fig)
+
+
 def run_plots(conditions):
     FIGS.mkdir(parents=True, exist_ok=True)
     cells = load_test_cells()
+    tune = load_tune_constants()
     for condition in conditions:
+        plot_lambda_star_t(condition, best_constant_by_w(tune, condition), FIGS / f"lambda_star_t_{condition}.png")
         plot_metric(cells, condition, "kid", FIGS / f"kid_vs_w_{condition}.png")
         plot_metric(cells, condition, "hit", FIGS / f"hit_vs_w_{condition}.png")
         if (OUT / f"samples_{condition}.npz").exists():

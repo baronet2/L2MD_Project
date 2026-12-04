@@ -49,7 +49,7 @@ def main():
     ax.set_yticks([0, 0.5, 1])
     ax.set_yticklabels(["0", "0.5", "1"])
     ax.set_yticks([k / 10 for k in range(11)], minor=True)
-    ax.set_ylabel("P(Blond) × P(Male)")
+    ax.set_ylabel("P(Blond, Male)")
 
     ax = axes[0]
     ax.set_title("Distribution Score (↓)", pad=40)

@@ -48,9 +48,9 @@ def label(method):
 
 def style(method):
     if method == "theory_sched":
-        return dict(color=SCHED_COLOR, marker="*", ms=9, lw=2.2, ls="-")
+        return dict(color=SCHED_COLOR, marker="*", ms=6, lw=1.4, ls="-")
     i = list(LAMBDAS).index(method)
-    return dict(color=LAMBDA_COLORS[i], marker=LAMBDA_MARKERS[i], ms=6, lw=1.6, ls="-")
+    return dict(color=LAMBDA_COLORS[i], marker=LAMBDA_MARKERS[i], ms=4, lw=1.0, ls="-")
 
 
 @torch.no_grad()
@@ -92,14 +92,17 @@ def load_test_cells():
 
 
 def plot_metric(cells, condition, metric, path):
-    by = cells[cells.condition == condition].groupby(["method", "w"])[metric].agg(["mean", "std", "count"]).reset_index()
+    d_cond = cells[cells.condition == condition].copy()
+    if metric == "kid":
+        d_cond["kid"] *= 1e3  # plotted in units of 10^-3 so tick labels stay short
+    by = d_cond.groupby(["method", "w"])[metric].agg(["mean", "std", "count"]).reset_index()
     fig, ax = plt.subplots(figsize=(5.2, 4.3))
     for method in METHODS:
         d = by[by.method == method].sort_values("w")
         if d.empty:
             continue
         # clip_on=False keeps markers at a hit rate of exactly 1.0 whole on the top edge of the axes
-        ax.errorbar(d.w, d["mean"], yerr=d["std"], label=label(method), capsize=2.5, elinewidth=0.9, clip_on=False,
+        ax.errorbar(d.w, d["mean"], yerr=d["std"], label=label(method), capsize=1.8, elinewidth=0.6, clip_on=False,
                     **style(method))
     ax.set_xscale("log", base=2)
     ax.set_xticks(WS, [str(w) for w in WS])
@@ -110,7 +113,7 @@ def plot_metric(cells, condition, metric, path):
         ax.yaxis.set_major_locator(matplotlib.ticker.LogLocator(base=10, subs=(1, 1.5, 2, 2.5, 3, 4, 5, 6, 8)))
         ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda y, _: f"{y:g}"))
         ax.yaxis.set_minor_locator(matplotlib.ticker.NullLocator())
-        ax.set_ylabel("Test KID (Blond Men)", color=TEXT)
+        ax.set_ylabel("Test KID (Blond Men, ×10⁻³)", color=TEXT)
     else:
         ax.set_ylim(0.5, 1.0)
         ax.set_yticks(np.round(np.arange(0.5, 1.0001, 0.05), 2))

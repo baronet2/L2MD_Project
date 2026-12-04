@@ -204,3 +204,202 @@ w = 1 / 2 / 4, Ethan's judge). Every sign holds on all three seeds except Glasse
   joint KID higher by 0.015–0.023 per seed (Ethan's KID) and 0.020–0.026 (held-out).
 - Ethan's judge scores real A&B images at 1.0 (it chose them), so his hit rate is partly circular. The second
   judge calls 0.26 of held-out real blond men "Blond & Male"; joint samples reach 0.53–0.89.
+
+# Mixing joint and product guidance (Blond + Male)
+
+Question: for the same trained model, is guidance M(∅) + w·[λJ + (1 − λ)P] with some 0 < λ < 1 better than the
+joint J (λ = 1) or the product P (λ = 0), and can λ be predicted from the variance and bias of J and P across
+training sets? J is the guidance from the joint label (blond and male), P the sum of the two single-label
+guidances. The design, with the predictions fixed before training, is
+`docs/superpowers/specs/2026-12-02-guidance-mixing-design.md` (revision 10). All files named below are in
+`figures/celeba/mix/` unless a path is given.
+
+**Result in one paragraph.** The preregistered tests do not support the prediction that λ̂\* tracks the best λ:
+all are null. The descriptive grid shows a consistent but modest pattern: the product has the highest KID in
+all 28 condition × w cells, and an intermediate λ (0.75 at w = 1, 1.5 at w = 8) has the lowest KID in 6 of 7
+conditions, though at w = 1 the gap between λ = 0.75 and the joint is smaller than the spread between
+replicate models. That is a tendency in 3 replicates per condition, not a result.
+
+## Setup
+
+- 7 conditions, 3 replicate models each (21 models). Each model trains 20,000 steps from the stage-1 model; the
+  last checkpoint is used, EMA 0.99. A pool of m blond men, n_A blond women, n_B dark-haired men and 60,000
+  neither images is drawn from the train split per replicate, and each draw shows a freshly sampled label state
+  (spec §5; `sets_summary.csv`). Conditions: center (m = 500, n_A = n_B = 10,000), m_low (250), m_high (1,000),
+  n_low (5,000 each), n_high (20,000 each), A_scarce (n_A = 5,000, n_B = 20,000), B_scarce (the reverse).
+- Methods: product, joint, mix at λ ∈ {0.25, 0.5, 0.75, 1.5}, and two theory methods that use each model's
+  leave-one-out λ̂\* (constant, and a schedule in t). w ∈ {1, 2, 4, 8}. λ is chosen on tuning noise (500 samples
+  per cell, 182 val blond-male references); everything reported below is from test noise (1,000 samples per
+  cell, 180 test blond-male references).
+- KID is the unbiased MMD² with Inception features against the reference images, with no subsetting. Hit rate
+  is the share of samples the judge calls blond male. Lower KID is better.
+- Compute (`gpu_hours.csv`): 81.6 GPU-hours (24 training jobs 52.4 h, 21 sampling and evaluation jobs 29.0 h,
+  moments and plots 0.1 h), including one training job that hit its time limit and was resumed. Earlier
+  training attempts that were cancelled (`results/celeba/mix/models_10k_cancelled/`, `models_2k_cancelled/`;
+  fixed role sets and best-validation-loss checkpoints, spec §5) are not in this number.
+
+## Judge
+
+The old judge (`celeba_aug`) called only 29% of val blond men blond, so a new judge was selected on val from
+four candidates (`results/celeba/judges/selection.json`). The rule: highest 4-cell balanced accuracy, subject to
+recall ≥ 0.80 on blond men and ≤ 10% of each other cell called blond man.
+
+| candidate | val balanced acc | val blond-man recall | val false blond-man rate, max over other cells | passes |
+|---|---|---|---|---|
+| CLIP image encoder + linear probe (**selected**) | 0.923 | 0.951 | 0.073 | yes |
+| `celeba_aug` with val-tuned prior rule | 0.919 | 0.907 | 0.061 | yes |
+| 4-way ResNet-50 | 0.878 | 0.791 | 0.046 | no (recall) |
+| CLIP zero-shot | 0.738 | 0.808 | 0.434 | no (false rate) |
+
+On the test split the selected judge has balanced accuracy 0.895 and blond-man recall 0.833; its false
+blond-man rates are 0.0025 (neither), 0.0093 (blond women) and 0.080 (dark-haired men). The test recall is the
+real-image hit rate used as the reference below (0.833; 0.951 on val). The two best candidates differ by 0.005
+balanced accuracy on val. Figures of the val blond men it rejects and of the val images it calls blond man
+against their label: `judge_rejected_val_ab.png`, `judge_false_ab_val.png`. I did not review these for label
+noise here. Precision on the natural mix is low (test 0.188) because blond men are rare; the spec does not use
+it. Hit rates at w ≥ 4 below exceed 0.833 (up to 0.999), so hit rate measures what the judge detects, not
+fidelity to real blond men.
+
+## Main result: KID and hit rate by λ and w
+
+`kid_hit_grid.csv` has all 7 conditions (mean over 3 models, with the replicate SD, `kid_sd`, and
+`hit_sd`). Center, KID × 10⁻³ ± replicate SD, then hit rate:
+
+| method (λ) | w = 1 | w = 2 | w = 4 | w = 8 |
+|---|---|---|---|---|
+| product (0) | 4.17 ± 0.59, 0.762 | 7.48 ± 1.44, 0.925 | 19.79 ± 2.78, 0.885 | 38.85 ± 1.06, 0.760 |
+| mix 0.25 | 2.87 ± 0.40, 0.747 | 4.87 ± 1.16, 0.942 | 12.47 ± 2.32, 0.959 | 28.65 ± 3.19, 0.924 |
+| mix 0.5 | 2.31 ± 0.37, 0.748 | 4.15 ± 0.83, 0.933 | **11.45** ± 1.73, 0.982 | 26.94 ± 4.44, 0.983 |
+| mix 0.75 | **2.05** ± 0.38, 0.748 | 3.97 ± 0.41, 0.937 | 12.27 ± 1.54, 0.978 | 26.34 ± 4.33, 0.994 |
+| joint (1) | 2.18 ± 0.43, 0.753 | **3.67** ± 0.17, 0.944 | 11.99 ± 0.97, 0.979 | 24.44 ± 3.57, 0.996 |
+| mix 1.5 | 3.11 ± 0.67, 0.773 | 4.10 ± 0.55, 0.958 | 11.84 ± 1.35, 0.991 | **20.94** ± 0.66, 0.999 |
+| theory constant (0.968) | 2.16 ± 0.43, 0.751 | 3.70 ± 0.24, 0.943 | 12.01 ± 1.04, 0.979 | 24.67 ± 3.47, 0.996 |
+| theory schedule | 2.17 ± 0.43, 0.750 | 3.63 ± 0.18, 0.945 | 11.76 ± 1.00, 0.979 | 24.19 ± 3.33, 0.996 |
+
+(Bold marks the lowest KID among the six fixed-λ rows in each column. At w = 4 the schedule row, 11.76, is
+lower than all but mix 0.5.)
+
+Across all seven conditions (lowest-KID λ among the six fixed values, from `kid_hit_grid.csv`):
+- The product has the highest KID in all 28 condition × w cells (it is also never the lowest).
+- At w = 1, λ = 0.75 is lowest in 6 of 7 conditions (m_low: the joint). In the center the gap between 0.75
+  and the joint is 0.13 × 10⁻³, against replicate SDs of 0.38 and 0.43 × 10⁻³.
+- At w = 8, λ = 1.5 is lowest in 6 of 7 conditions (A_scarce: the joint). At w = 2 and w = 4 the lowest λ is
+  spread over 0.25–1.5 with no consistent winner.
+- The theory constant and the theory schedule are within about 0.3 × 10⁻³ of the joint in the center at every
+  w; in the center the theory constant is the joint with λ = 0.968.
+- In the center, hit rate for every λ > 0 is ≥ 0.959 at w = 4 and ≥ 0.924 at w = 8; the product's falls at
+  w = 8 (0.760, SD 0.086).
+
+Figures: `kid_vs_lambda_<condition>.png` and `hit_vs_lambda_<condition>.png` (condition ∈ center, m_low,
+m_high, n_low, n_high, A_scarce, B_scarce, one line per w), `kid_vs_lambda_w1.png`, and sample grids
+`samples_<condition>_r<replicate>.png` (rows λ, columns w, the same 8 starting noises in every cell).
+
+## Predicted versus best λ (primary test)
+
+λ̂\* is the plug-in minimizer of the mean squared error of the mix, from the replicate variances of J and P,
+their covariance, and the squared bias of P relative to J (spec §6). Raw finite-population moments are
+primary; an approximate overlap-corrected version is reported as sensitivity only (`_sens` columns in
+`moments_summary.csv`) and is not used in any test. m_high carries the `high_overlap` flag (blond-man overlap
+0.72). Best λ is the minimizer of a quadratic fitted to tuning-noise KID at w = 1 (`best_lambda_by_condition.csv`).
+
+| condition | λ̂\* (jackknife SE) | λ̂\*, overlap-corrected | λ_field | best λ, w = 1 |
+|---|---|---|---|---|
+| center | 0.968 (0.017) | 0.950 | 0.918 | 0.780 |
+| m_low | 0.974 (0.006) | 0.968 | 1.016 | 0.889 |
+| m_high | 0.982 (0.001) | 0.935 | 0.957 | 0.776 |
+| n_low | 0.976 (0.006) | 0.962 | 1.031 | 0.613 |
+| n_high | 0.974 (0.006) | 0.959 | 0.902 | 0.893 |
+| A_scarce | 0.983 (0.008) | 0.974 | 1.012 | 0.896 |
+| B_scarce | 0.983 (0.009) | 0.973 | 0.933 | 0.684 |
+
+λ̂\* is 0.968–0.983 in every condition. The summed squared bias of P (`b2_sum`, 23,011–44,339) is larger than
+the variance sums of J and P (`var_J_sum`, `var_P_sum`, 6,732–16,336), and bias is what λ̂\* mostly reflects
+here. With so little variation in the predictor, a rank correlation has nothing to work with.
+
+- **Primary test** (7 conditions, one-sided exact permutation, `tests.json`): Spearman ρ = 0.00, p = 0.518.
+  Calibration, the mean of (λ̂\* − best λ), is 0.187. None of the 21 models has its best λ inside the
+  jackknife interval of its λ̂\* (`jackknife_share` 0.0).
+- **Field check** (λ_field in place of the best λ; no sampling noise or judge): ρ = 0.214, p = 0.331;
+  mean (λ̂\* − λ_field) = 0.010. So the decomposition is closer to the field-space optimum on average, but the
+  ranking is again uninformative; λ_field itself ranges 0.90–1.03 and is estimated against two reference models.
+- **Models**: the best λ per model ranges 0.546 (n_low_r2) to 1.077 (A_scarce_r2) (`best_lambda_by_model.csv`),
+  so the spread across replicates in one condition is as large as across conditions.
+
+## Secondary tests (Holm-adjusted)
+
+| test | statistic | p | p_holm |
+|---|---|---|---|
+| m axis: Spearman(m, best λ) over 9 models, predicted positive | ρ = −0.42 | 0.891 | 1.0 |
+| n axis: Spearman(n, best λ) over 9 models, predicted negative | ρ = +0.84 | 0.998 | 1.0 |
+| equivalence of best λ across w ∈ {1, 2, 4} (spread ≤ 0.25) | 0 of 7 conditions pass, 6 needed | 1.0 | 1.0 |
+
+Both correlations have the sign opposite to the prediction. In the equivalence test the per-condition p ranges
+from 0.075 (A_scarce) to 0.995 (B_scarce) (`equivalence_by_condition.csv`); the best λ is not shown to be
+stable across w, and at w = 8 the lowest-KID λ differs from w = 1 in the grid above. The prediction that λ
+rises with m and falls with n is not supported. Evidence is insufficient to say whether it is wrong or whether
+this design cannot detect it: with m changing the pool's own label dependence (the male share among blond
+draws is m/(m + n_A)), P's bias moves with m and n_A as well (spec §5).
+
+## Practical gains
+
+Each method against the better of joint and product (chosen on tuning), 21 models, paired bootstrap 95%
+interval of the mean difference (`practical_by_model.csv`, `tests.json`). A negative KID difference is better.
+
+| method | KID at w = 1, difference | hit rate at the product's w = 4 KID, difference (n models) |
+|---|---|---|
+| theory constant | −0.24 × 10⁻⁴ [−0.31, −0.17 × 10⁻⁴] | −0.0004 [−0.0008, −0.00003] (16) |
+| theory schedule | −0.11 × 10⁻⁴ [−0.26 × 10⁻⁴, +0.04 × 10⁻⁴] | +0.0004 [−0.00004, +0.0009] (16) |
+| tuned constant λ | −1.30 × 10⁻⁴ [−1.80, −0.79 × 10⁻⁴] | −0.0043 [−0.0079, −0.0013] (16) |
+
+The tuned constant gives a KID gain of 0.00013 at w = 1, about 6% of the center's KID of 0.0022; the theory
+constant's gain is about 1%. Hit rates here are all near 1, so the hit-rate differences are negligible. At the
+product's w = 8 KID target, only 1 model (theory methods) or 0 (tuned) reach it, so no interval is meaningful.
+These are descriptive: the tuned λ is chosen on tuning noise and evaluated on test noise, but 3 replicates per
+condition and one training seed each leave the model-to-model spread unexplained.
+
+## J diagnostic
+
+If J's training data are drawn the same way, ‖J̄_a − J̄_b‖² minus the replicate-noise term should be near 0
+across the n and A/B conditions, and its movement across m shows whether J is biased at small m (spec §6).
+`jdiag_vs_center` in `moments_summary.csv`: m_low 895, m_high 966, n_low 4,171, n_high 3,043, A_scarce 3,276,
+B_scarce 5,133, against `var_J_sum` of 6,732–12,923 per condition. The n and A/B values are not near 0.
+Those are the conditions where J's joint data are drawn the same way, so the mean of J appears to differ between
+them, but the models also differ in the single-label and unconditional data. I did not test this, and the table
+has no uncertainty interval from 3 replicates. The "J is unbiased" assumption is neither supported nor refuted.
+
+## Memorization
+
+Per sample, the nearest-neighbour Inception-feature distance to the model's training blond men, divided by the
+same distance for val blond-male images (`nn_ratio` in `results/celeba/mix/eval/<model>/cells.csv`; test noise
+only; there is no committed summary table, so I averaged the column by condition). A ratio near 1 means
+samples are no closer to the training blond men than held-out blond men are. Condition means over 96
+model × method × w cells each: 0.954 (n_low), 0.960 (center), 0.965 (m_high), 0.971 (B_scarce), 0.972
+(m_low), 0.982 (A_scarce), 0.988 (n_high); individual cells range 0.874–1.067. The ratio is lowest for n_low,
+which has the highest exposure per blond man (878 views, spec §5), and highest for n_high (323), in the
+direction memorization would give, but the means all sit within 0.05 of 1 and I did not test the trend. The
+logged joint-state validation loss stayed flat at 0.121 through training (controller's progress note,
+`.superpowers/sdd/2026-12-02-guidance-mixing/progress.md`). Nothing here suggests copying of training images;
+the check is a feature-space distance and would miss copies that Inception features do not separate.
+
+## Exclusions
+
+- Tests (`n_excluded` in `tests.json`): primary 0, primary_field 0, secondary m 0, secondary n 0.
+- Missing data (`missing` in `tests.json`): no condition without complete models or moments, no model
+  without all candidate λ, no model without theory cells, no skipped equivalence conditions.
+- Practical comparisons: models that never reach the product's matched-KID target are left out of the hit-rate
+  rows: 5 of 21 at w = 4 for each method, and 20 of 21 (theory) or 21 of 21 (tuned) at w = 8. The KID rows
+  at w = 1 use all 21.
+- One of the 24 training jobs timed out and was resumed from its last checkpoint to 20,000 steps
+  (`gpu_hours.csv`); the model is included.
+
+## Limits
+
+- 3 replicates per condition, one training seed each; the jackknife SEs of λ̂\* come from 3 models.
+- λ̂\* is dominated by one term, so these tests could not separate the variance-based prediction from a
+  constant near 1. The data neither support nor rule out the bias-variance account.
+- The conditions change several things together (pool composition changes the label dependence P is biased by).
+- The tuned λ and the best λ use tuning noise; all reported values use test noise, but the same 21 models
+  throughout.
+- Environment: numpy 2.5.4, scipy 1.18.1, pandas 3.1.1, torch 2.15.0+cu132; permutation seed 0 (10,000
+  permutations), bootstrap seed 0 (200 resamples; 2,000 for the practical intervals); tuning noise seed 2,
+  test noise seed 3; analysis code commit 3d889bb (`tests.json`).

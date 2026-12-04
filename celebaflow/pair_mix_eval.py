@@ -85,6 +85,12 @@ def theory_lambdas(condition, rep, moments_dir=MIX / "moments", lam_max=LAMBDA_M
     return const, sched
 
 
+def moments_dir(args):
+    if args.moments:
+        return Path(args.moments)
+    return pair_paths(args.pair, args.model, 0)["moments"] if args.pair else MIX / "moments"
+
+
 def done_cells(csv_path, sizes):
     """(method, w, noise, n) of the rows already in csv_path. A row whose n differs from the requested
     size for its noise set means the file came from a different run, so stop rather than mix."""
@@ -129,7 +135,7 @@ def parse_args(argv=None):
     ap.add_argument("--n_test", type=int, default=1000)
     ap.add_argument("--n_steps", type=int, default=100, help="Euler steps per sample")
     ap.add_argument("--out", help="output directory; default results/celeba/mix/eval/<model>")
-    ap.add_argument("--moments", default=MIX / "moments", help="directory with the moments' <condition>.json")
+    ap.add_argument("--moments", help="directory with the moments' <condition>.json; default results/celeba/mix/moments, or results/celeba/mix_pairs/moments with --pair")
     ap.add_argument("--judge", help="judge name; default is the one in results/celeba/judges/selected.txt")
     ap.add_argument("--data", default="data/celeba/celeba64.npz")
     ap.add_argument("--compile", action="store_true", help="torch.compile the model before sampling")
@@ -173,7 +179,7 @@ def main():
     else:
         judge = load_judge(args.judge or Path("results/celeba/judges/selected.txt").read_text().strip())
     inc = Inception(dev)
-    theory_const, theory_sched = theory_lambdas(condition, rep, args.moments, lam_max)
+    theory_const, theory_sched = theory_lambdas(condition, rep, moments_dir(args), lam_max)
 
     data = np.load(args.data)
     images = data["images"]  # (N, 64, 64, 3) uint8

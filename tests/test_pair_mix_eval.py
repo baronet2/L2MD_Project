@@ -6,7 +6,7 @@ import torch
 
 from celebaflow.fid import kid, kid_bootstrap_se, kid_full
 from celebaflow.guidance_mix import mix_velocity, terms
-from celebaflow.pair_mix_eval import ROOT, done_cells, nn_ratio, pair_paths, parse_args, save_cell_samples, theory_lambdas
+from celebaflow.pair_mix_eval import MIX, ROOT, done_cells, moments_dir, nn_ratio, pair_paths, parse_args, save_cell_samples, theory_lambdas
 from tests.test_guidance_mix import stub_model
 
 
@@ -126,3 +126,11 @@ def test_theory_clip_two(tmp_path):
     (tmp_path / "bangs_male.json").write_text(json.dumps(moments))
     assert theory_lambdas("bangs_male", 1, tmp_path, lam_max=2.0)[0] == pytest.approx(1.8)
     assert theory_lambdas("bangs_male", 1, tmp_path)[0] == 1.5
+
+
+def test_moments_dir_by_mode():
+    assert moments_dir(parse_args(["--model", "center_r1"])) == MIX / "moments"
+    pair = parse_args(["--pair", "bangs_male", "--model", "bangs_male_r1", "--ws", "1"])
+    assert moments_dir(pair) == ROOT / "moments"
+    explicit = parse_args(["--pair", "bangs_male", "--model", "bangs_male_r1", "--ws", "1", "--moments", "m"])
+    assert str(moments_dir(explicit)) == "m"

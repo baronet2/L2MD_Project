@@ -80,8 +80,10 @@ class Judge:
         return self.fn(imgs_uint8)
 
 
-def load_judge(name):
-    folder = JUDGES / name
+def load_judge(name_or_folder):
+    folder = Path(name_or_folder)
+    if not folder.is_dir():
+        folder = JUDGES / name_or_folder
     kind = (folder / "kind.txt").read_text().strip()
     if kind == "prior_rule":
         return load_prior_rule(folder)
@@ -282,6 +284,38 @@ def run_clip():
     print("clip_zeroshot val", json.dumps(metrics), flush=True)
 
 
+def passes_gate(metrics):
+    return metrics["ab_recall"] >= 0.85 and metrics["balanced_acc"] >= 0.85
+
+
+def run_pair_probe(pair, data_path="data/celeba/celeba64.npz"):
+    """Fit a CLIP probe for one pair on the cached features and write it under pair_sets.ROOT/judges/<pair>."""
+    from celebaflow import pair_sets  # pair_sets imports this module
+
+    d = np.load(data_path)
+    cols = pair_sets.pair_cols(d["attr_names"], pair)
+    feats, cells = {}, {}
+    for split in ["train", "val"]:
+        rows = np.nonzero(d["split"] == SPLITS[split])[0]
+        feats[split] = np.load(JUDGES / "clip_feats" / f"{split}.npy").astype(np.float32)
+        cells[split] = cells_of(d["attrs"][rows], cols)
+        assert len(feats[split]) == len(rows)
+
+    W, b, C = fit_probe(feats["train"], cells["train"], feats["val"], cells["val"])
+    metrics = cell_metrics(probe_probs(feats["val"], W, b).argmax(1), cells["val"])
+    train_ab = probe_probs(feats["train"][cells["train"] == 3], W, b).argmax(1)
+    metrics = {**metrics, "C": C, "train_ab_rate": float((train_ab == 3).mean())}
+    metrics["passes_gate"] = passes_gate(metrics)
+
+    folder = pair_sets.ROOT / "judges" / pair
+    folder.mkdir(parents=True, exist_ok=True)
+    torch.save({"W": W, "b": b}, folder / "probe.pt")
+    (folder / "kind.txt").write_text("clip_probe\n")
+    (folder / "val_metrics.json").write_text(json.dumps(metrics, indent=1))
+    print(pair, json.dumps(metrics), flush=True)
+    return metrics
+
+
 def load_split(split, path="data/celeba/celeba64.npz", cols=(BLOND, MALE)):
     d = np.load(path)
     rows = np.nonzero(d["split"] == SPLITS[split])[0]
@@ -378,9 +412,14 @@ def run_select(candidates=("prior_rule", "fourway", "clip_probe", "clip_zeroshot
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("command", choices=["fourway", "clip", "select"])
+    p.add_argument("command", choices=["fourway", "clip", "select", "pair_probe"])
     p.add_argument("--steps", type=int, default=20000)
+    p.add_argument("--pairs", default="")
     args = p.parse_args()
+    if args.command == "pair_probe":
+        for pair in args.pairs.split(","):
+            run_pair_probe(pair)
+        return
     if args.command == "clip":
         run_clip()
         return

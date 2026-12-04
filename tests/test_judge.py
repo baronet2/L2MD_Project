@@ -1,6 +1,8 @@
 import numpy as np
+import torch
 
-from celebaflow.judge import cell_metrics, cells_of, product_rule, select_judge
+from celebaflow import judge
+from celebaflow.judge import cell_metrics, cells_of, load_judge, passes_gate, product_rule, select_judge
 
 
 def test_cells_of_uses_blond_and_male_columns():
@@ -183,3 +185,18 @@ def test_select_judge_checks_every_non_ab_cell():
     assert select_judge({"a": _m(0.9, 0.9, [0.11, 0.0, 0.0])}) is None
     assert select_judge({"a": _m(0.9, 0.9, [0.0, 0.11, 0.0])}) is None
     assert select_judge({"a": _m(0.9, 0.9, [0.0, 0.0, 0.11])}) is None
+
+
+def test_passes_gate():
+    assert passes_gate({"ab_recall": 0.85, "balanced_acc": 0.85})
+    assert not passes_gate({"ab_recall": 0.849, "balanced_acc": 0.95})
+    assert not passes_gate({"ab_recall": 0.95, "balanced_acc": 0.849})
+
+
+def test_load_judge_accepts_folder(tmp_path, monkeypatch):
+    W, b = np.zeros((3, 4), np.float32), np.zeros(4, np.float32)
+    torch.save({"W": W, "b": b}, tmp_path / "probe.pt")
+    (tmp_path / "kind.txt").write_text("clip_probe\n")
+    monkeypatch.setattr(judge, "load_clip_judge", lambda fn: fn)
+    probs = load_judge(str(tmp_path))(np.ones((2, 3), np.float32))
+    assert probs.shape == (2, 4) and np.allclose(probs, 0.25)

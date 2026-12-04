@@ -73,7 +73,7 @@ A 4-way CLIP ViT-B-16 linear probe, trained on the cached CLIP features with the
 
 ## Moments
 
-`bias_variance` runs per pair on its 5 models: raw finite-population λ̂* as primary, leave-one-out per model, jackknife SE, λ_field, λ̂*(t). It runs as soon as a pair's 3 models finish, before sampling, so λ̂* is known before any sampling GPU-hours are spent.
+`bias_variance` runs per pair on its 5 models: raw finite-population λ̂* as primary, leave-one-out per model, jackknife SE and λ̂*(t). λ_field needs the reference models, which this study does not train (non-goals), so it is null here. The moments are evaluated on the pair's validation AB images, capped at 1,000 (a seeded draw) so that every pair costs the same; λ̂* is a ratio of sums, so the image count cancels. Moments run as soon as a pair's 5 models finish, before sampling, so λ̂* is known before any sampling GPU-hours are spent.
 
 ## Sampling
 

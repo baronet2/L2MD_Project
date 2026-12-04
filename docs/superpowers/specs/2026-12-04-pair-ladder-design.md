@@ -26,6 +26,11 @@ The user also wants a finer λ grid at inference, because the first study's best
 
 - Pairs the judge can't score reliably. A pair whose judge misses the gate below is reported as excluded, not analysed with a bad judge.
 - Confounding the pair with pool size. Every pair uses the same pool sizes, so differences between pairs come from the attributes alone.
+- **Touching the first study's outputs (the user's instruction, 2026-12-04).**
+  - Nothing may write to, move or delete anything under `results/celeba/mix/` or `figures/celeba/mix/`. That includes the retrained Blond × Male models, which go under `results/celeba/mix_pairs/blond_male/`.
+  - Every new script defaults to the `mix_pairs` trees. Where a shared module has a default pointing at `mix/`, the new jobs pass the `mix_pairs` path explicitly.
+  - A test asserts that the pair pipeline's default paths contain `mix_pairs`.
+  - Which figures to draw from the first study's results is for the user to say later.
 
 ## The pairs
 

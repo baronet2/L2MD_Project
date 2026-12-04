@@ -152,8 +152,10 @@ def conditions_in(models_root):
 
 
 def overlap_fraction(condition, sets_dir=SETS):
-    """f = m / 1387 with m read from the condition's pool file."""
-    return int(np.load(Path(sets_dir) / f"{condition}_r1.npz")["m"]) / N_BLOND_MEN
+    """f = m / (AB total) with m read from the condition's pool file; the first study's pools have no total and use 1387."""
+    pool = np.load(Path(sets_dir) / f"{condition}_r1.npz")
+    total = int(pool["n_ab_total"]) if "n_ab_total" in pool.files else N_BLOND_MEN
+    return int(pool["m"]) / total
 
 
 def points(images, x0, ti):
@@ -276,6 +278,7 @@ def main():
     ap.add_argument("--only", help="comma-separated conditions")
     ap.add_argument("--data", default="data/celeba/celeba64.npz")
     ap.add_argument("--sets", default=SETS, help="directory with the pool files and val.npz")
+    ap.add_argument("--val_key", default="joint", help="array in val.npz holding the moment-image indices")
     args = ap.parse_args()
     dev = "cuda"
     os.makedirs(args.out, exist_ok=True)
@@ -283,7 +286,7 @@ def main():
     conds = conditions_in(args.models_root)
     if args.only:
         conds = {c: conds[c] for c in args.only.split(",")}
-    idx = np.load(Path(args.sets) / "val.npz")["joint"]
+    idx = np.load(Path(args.sets) / "val.npz")[args.val_key]
     images = to_float(torch.from_numpy(np.load(args.data)["images"][idx]).permute(0, 3, 1, 2)).to(dev)
     gen = torch.Generator(device="cpu").manual_seed(NOISE_SEED)
     x0 = torch.randn(images.shape, generator=gen).to(dev)

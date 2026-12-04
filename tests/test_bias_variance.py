@@ -214,3 +214,13 @@ def test_conditions_in_reads_last_pt_and_skips_refs(tmp_path):
 def test_overlap_fraction_reads_m_from_the_pool(tmp_path):
     np.savez(tmp_path / "m_low_r1.npz", m=250)
     assert overlap_fraction("m_low", tmp_path) == 250 / 1387
+
+
+def test_overlap_fraction_uses_pair_total(tmp_path):
+    np.savez(tmp_path / "p_r1.npz", m=500, n_ab_total=5000)
+    assert overlap_fraction("p", tmp_path) == 0.1
+
+
+def test_overlap_fraction_without_total_still_uses_1387(tmp_path):
+    np.savez(tmp_path / "q_r1.npz", m=500)
+    assert overlap_fraction("q", tmp_path) == 500 / 1387

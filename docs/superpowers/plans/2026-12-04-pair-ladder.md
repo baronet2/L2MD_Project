@@ -45,13 +45,10 @@
   - job time 04:00:00.
 - **Judge gate:** AB recall ≥ 0.80 and balanced accuracy ≥ 0.80 on val.
 - **Fine λ grid:** constant λ ∈ {0, 0.125, 0.25, …, 1.5} ∪ {1.75, 2.0}, which is 15 values. Method names are `lam<λ:g>`, e.g. `lam0`, `lam0.125`, `lam2`. Add `theory_const` and `theory_sched`, both clipped to [0, 2.0], for 17 methods.
-- **Sampling:** w ∈ {1, 2, 4, 8}; 100 Euler steps; `--compile`; n_tune 500; n_test 1,000; `--save_samples 8`. One task per (model, w), job time 03:00:00.
+- **Sampling:** w ∈ {1, 2, 4, 8}; 100 Euler steps; `--compile`; n_tune 0; n_test 1,000; `--save_samples 8`. One task per (model, w), job time 03:00:00.
 - **Moments:** raw finite-population λ̂* is primary. `_sens` uses f = m / N_AB(pair) from the train split. λ_field is null. Images are val AB, capped at 1,000 (seeded).
-- **Tests:**
-  - primary: one-sided (ρ > 0) Spearman, exact permutation, between λ̂* and best λ at w = 1 across pairs, α = 0.05;
-  - secondary: the same at w = 2, 4 and 8, with Holm;
-  - a best λ at a grid edge enters at the edge value (0 or 2).
-- **Stop point:** after moments, if λ̂* ≥ 0.9 for every pair, report to the user before sampling.
+- **Tests:** none on the grid. Nothing selects or ranks λ from the grid's metrics (user decision, 2026-12-04); the analysis reports the full grid, the moments and the judges.
+- **Stop point:** none. The user wants the whole grid sampled for every pair (2026-12-04).
 - **Commits** end with:
   ```
   Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -199,36 +196,28 @@
 
 **Interfaces:**
 - Consumes:
-  - `mix_plots.spearman_perm`, `holm`, `save_with_caption`, `spread_labels`, `sample_mosaic`;
-  - `ROOT/"eval"/*/w*/cells.csv`;
+  - `mix_plots.save_with_caption`, `spread_labels`, `sample_mosaic`;
+  - `ROOT/"eval"/*/w*/cells.csv` (test-noise cells only);
   - `ROOT/"moments"/<pair>.json`;
   - `ROOT/"judges"/*/val_metrics.json`.
 - Produces, in `figures/celeba/mix_pairs/`:
-  - `kid_hit_grid.csv`: pair, method, lam, w, kid_mean, kid_sd, kid_se_mean, hit_mean, hit_sd, n_replicates;
-  - `best_lambda.csv`: pair, w, best_lambda, censored, lam_star, se_jack, lam_star_sens, log_lift;
-  - `within_model.csv`: for each pair and w, counts of models where the tune-selected constant λ beats the joint and the product on test KID;
-  - `tests.json`: primary, secondary with Holm, exclusions, judge gate results, git commit;
+  - `kid_hit_grid.csv`: pair, method, lam, w, kid_mean, kid_sd, kid_se_mean, hit_mean, hit_sd, n_replicates, for every method (15 constant λ, theory_const, theory_sched) and w;
+  - `moments.csv`: pair, log_lift, lambda_star, se_jack, lambda_star_sens, ab_recall, balanced_acc, train_ab_rate, passes_gate (moment and judge numbers only);
+  - `summary.json`: pairs analysed, spares used, exclusions, models per pair, git commit;
   - figures:
     - `kid_vs_lambda_<pair>.png` and `hit_vs_lambda_<pair>.png` (x = λ, one line per w, replicate SD bars);
-    - `samples_<model>.png` (rows λ ∈ {0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2}, columns w);
-    - `best_vs_predicted.png` (4 panels, one per w);
+    - `samples_<model>.png` (rows: all 15 constant λ plus theory_const and theory_sched; columns w);
     - `lambda_star_t.png`.
-- Functions:
-  - `best_lambda_fine(lams, kids) -> (float, bool)`: argmin over the grid. At an edge it returns (edge value, True). Otherwise it fits a quadratic through the argmin and up to 2 neighbours each side, takes the vertex clipped to the neighbours' range, and returns (vertex, False). If the fit is concave it returns the argmin.
-  - `primary_and_secondary(best, moments) -> dict`.
-  - `within_model(cells) -> DataFrame`.
-  - `main(argv=None)` with `--eval_root`, `--moments`, `--judges` and `--fig_dir`, defaulting to `ROOT` subpaths and `figures/celeba/mix_pairs`.
+- Nothing selects or ranks λ from the grid's metrics (user decision, 2026-12-04).
+- `main(argv=None)` with `--eval_root`, `--moments`, `--judges` and `--fig_dir`, defaulting to `ROOT` subpaths and `figures/celeba/mix_pairs`.
 - `log_lift` comes from a small constant dict in `pair_sets`, filled from the spec table: `LOG_LIFT = {"black_smile": -0.001, "bangs_smile": 0.123, "bangs_blond": 0.435, "bangs_male": -0.581, "male_wavy": -0.803, "blond_male": -1.993}`. The spares' values come from `results/celeba/independence/label_table.csv.gz`.
 
 - [ ] **Step 1: Failing tests.**
-  - `test_best_lambda_fine_interior`: a parabola with its vertex at 0.8 on the fine grid returns (≈ 0.8, False).
-  - `test_best_lambda_fine_edge`: KID still decreasing at 2.0 returns (2.0, True); increasing from 0 returns (0.0, True).
-  - `test_primary_ties_at_edge`: two censored 2.0 values give a finite ρ, and p comes from exact permutation.
-  - `test_within_model_counts`: synthetic cells where λ = 0.75 is best on tune and beats the joint on test in 4 of 5 models give a count of 4.
-  - `test_outputs_written`: run `main` on a synthetic tree in tmp_path, with 2 pairs × 3 models × 2 w and fake sample npys. It writes every CSV, `tests.json` and the figures.
+  - `test_outputs_written`: run `main` on a synthetic tree in tmp_path, with 2 pairs × 3 models × 2 w, test-noise cells only, and fake sample npys. It writes `kid_hit_grid.csv`, `moments.csv`, `summary.json` and the figures.
   - `test_default_paths`: the defaults contain `mix_pairs`.
+  - The spare and judge-gate tests.
 - [ ] **Step 2: Run them in a job** to see them fail. **Step 3: Implement.** **Step 4: Run `tests/test_pair_plots.py tests/test_mix_plots.py`** to see them pass.
-- [ ] **Step 5: Commit**: "pairs: analysis and figures".
+- [ ] **Step 5: Commit**: "pairs: analysis reports the full grid; no selection on grid metrics (user decision)".
 
 ### Task 7: Run
 

@@ -77,22 +77,20 @@ A 4-way CLIP ViT-B-16 linear probe, trained on the cached CLIP features with the
 
 ## Sampling
 
-- w ∈ {1, 2, 4, 8}; 100 Euler steps; compiled; n_tune 500, n_test 1,000; `--save_samples 8`.
+- w ∈ {1, 2, 4, 8}; 100 Euler steps; compiled; n_tune 0 (see Analysis), n_test 1,000; `--save_samples 8`.
 - **λ grid (finer):** {0, 0.125, 0.25, …, 1.5} (13 values) ∪ {1.75, 2.0}, giving 15 constant λ plus theory_const and theory_sched, 17 methods in all. The first study had 8. The grid reaches 2.0 because the best λ at w = 8 was at the old edge.
 - One array task per (model, w): 30 models × 4 = 120 tasks. Each costs about half of a whole model's sampling in the first study, so it stays under the 3 h limit on the slowest GPU (about 2.5 h for a whole model there before).
 
 ## Analysis
 
-- **Best λ per (pair, w):** minimise the replicate-mean tuning-noise KID. Fit a quadratic through the grid minimum and its two neighbours on each side. If the minimum is at a grid edge, report it as "≤ 0" or "≥ 2" and don't fit.
-- **Primary test:** Spearman ρ between λ̂* and the best λ at w = 1 across the 6 pairs, one-sided exact p (6! = 720 orderings, smallest p = 1/720).
-  - w = 1 is primary because it involves the least extrapolation and is where the first study put its primary.
-  - Calibration (mean λ̂* − best λ) is reported alongside.
-- **Secondary:** the same ρ at w = 2, 4 and 8, with Holm over the three. The first study found the best λ rising with w (about 0.75, 1 and ≥ 1.5 at w = 1, 2, 8), so w-specific results are expected to differ.
-- **Comparisons within each model:** best constant λ vs joint, and vs product, counted over each pair's 5 models, as the analysis review recommended.
+- **Full grid, reported as is:** test KID and hit rate for every method (15 constant λ, theory_const, theory_sched) and every w, per pair, mean and SD over the replicates.
+- **Sample grids** over every λ (all 15 constants plus theory_const and theory_sched), one figure per model, columns w.
+- **λ̂* and λ̂*(t) from the moments**, with the judge numbers, per pair.
+- The user's decision (2026-12-04): "Fixed lambda grid is not a yardstick you will use to pick the best, I will do that. You should run the entire grid and show all the metrics and generations for them for me to use. None of your logic will be conditioned on the results from the fixed lambda grid."
+- Tuning noise dropped (`--n_tune 0`): with no selection on the grid it has no use.
 - **Figures:**
   - KID vs λ and hit vs λ per pair (curves for each w);
-  - sample grids per model, with rows a subset of λ (0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2) so the grid stays legible;
-  - best λ vs λ̂* across pairs, one panel per w;
+  - sample grids per model;
   - λ̂*(t) profiles per pair.
 
 ## Compute
@@ -151,7 +149,7 @@ How the plan keeps to that budget:
 4. Moments per pair as each completes. Check that the λ̂* values are spread out before spending sampling GPU-hours.
 5. Sampling (72 tasks), then the analysis.
 
-**Stop point after step 4:** if λ̂* is still ≥ 0.9 for every pair, report back before sampling. In that case the label lift isn't reaching the velocity-field bias, and sampling would buy only descriptive grids.
+~~**Stop point after step 4:** if λ̂* is still ≥ 0.9 for every pair, report back before sampling.~~ Superseded by the user's decision (2026-12-04): the whole grid is sampled for every pair.
 
 ## Calls made after the builder check
 
@@ -159,10 +157,10 @@ These are my calls. The user can override any of them.
 
 - **Judges come first, spares included.** Probes are trained for the 5 new pairs and for one spare per lift band before any pool is drawn. A pair that fails the gate is replaced by its band's spare. If no spare passes, the study goes ahead with fewer pairs and says so (with 5 pairs the smallest p is 1/120).
 - **Budget and resources.** Covered by the 300 GPU-h limit. Account torch_pr_352_courant, any GPU type, no partition or constraint. The full 17-method grid is used.
-- **Step-4 stop rule.** Stop and report only if every pair has λ̂* ≥ 0.9. Otherwise sample all pairs: the KID, hit-rate and sample grids are deliverables in their own right, whatever the test shows.
+- ~~**Step-4 stop rule.** Stop and report only if every pair has λ̂* ≥ 0.9.~~ Superseded: the user wants the whole grid sampled for every pair.
 - **Overlap differs by pair.** m = 500 is 36% of the Blond × Male AB cell but 3–9% of the new pairs' AB cells, so replicate overlap differs. The raw λ̂* stays primary, as in revision 10. The overlap-corrected `_sens` λ̂* is reported for every pair, with f = m / N_AB(pair) (the per-pair AB count replaces `N_BLOND_MEN` at `bias_variance.py:156`). If the two orderings across pairs disagree, the write-up says so.
-- **Edge (censored) best λ.** A best λ at a grid edge enters the rank test at the edge value (0 or 2), tied with any other edge values. The exact permutation p handles the ties.
-- **Decision rule.** The primary test is one-sided (ρ > 0) at α = 0.05. The secondary tests use Holm at the same α.
+- ~~**Edge (censored) best λ.**~~ Superseded by the user's decision (2026-12-04): nothing is selected from the grid.
+- ~~**Decision rule.**~~ Superseded by the user's decision (2026-12-04): no tests on the grid.
 - **Timing.** The first study's 1.4 GPU-h per model covered all 4 w values with 8 methods. One (model, w) task at 17 methods is therefore about 17 / (8 · 4) ≈ 0.53 of that. A one-task dry run measures it before the array is submitted.
 - **Fixes and the Blond × Male baseline.** The review fixes (bootstrap KID, `rising_branch`) are committed before this work starts. Blond × Male is re-analysed from scratch on the new grid with the fixed code. Its numbers from the first study are not mixed into the new tables.
 

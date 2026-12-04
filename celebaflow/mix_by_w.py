@@ -163,7 +163,7 @@ def plot_samples(condition, path, gap=6, rows_per_cell=2):
 
 def load_tune_constants():
     """Tune-noise cells of every constant-lambda method: the first study's grid plus the extra lambdas, if run."""
-    paths = sorted(glob.glob(str(MIX / "eval" / "*" / "cells.csv")) + glob.glob(str(EXTRA / "eval" / "*" / "w*" / "cells.csv")))
+    paths = sorted(glob.glob(str(MIX / "eval" / "*" / "cells.csv")) + glob.glob(str(EXTRA / "eval" / "*" / "cells.csv")))
     cells = pd.concat([pd.read_csv(p) for p in paths])
     return cells[(cells.noise == "tune") & ~cells.method.str.startswith("theory") & np.isfinite(cells.lam)]
 

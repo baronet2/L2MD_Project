@@ -43,7 +43,7 @@
   - `--steps 20000 --lr 1e-4 --warmup 2000 --ema 0.99 --val_every 1000 --compile`, init `results/celeba/flow/uncond/ckpt.pt`, `last.pt`;
   - training seed = array task id;
   - job time 04:00:00.
-- **Judge gate:** AB recall ≥ 0.85 and balanced accuracy ≥ 0.85 on val.
+- **Judge gate:** AB recall ≥ 0.80 and balanced accuracy ≥ 0.80 on val.
 - **Fine λ grid:** constant λ ∈ {0, 0.125, 0.25, …, 1.5} ∪ {1.75, 2.0}, which is 15 values. Method names are `lam<λ:g>`, e.g. `lam0`, `lam0.125`, `lam2`. Add `theory_const` and `theory_sched`, both clipped to [0, 2.0], for 17 methods.
 - **Sampling:** w ∈ {1, 2, 4, 8}; 100 Euler steps; `--compile`; n_tune 500; n_test 1,000; `--save_samples 8`. One task per (model, w), job time 03:00:00.
 - **Moments:** raw finite-population λ̂* is primary. `_sens` uses f = m / N_AB(pair) from the train split. λ_field is null. Images are val AB, capped at 1,000 (seeded).
@@ -113,7 +113,7 @@
 **Interfaces:**
 - Consumes: `pair_sets.pair_cols`, `ROOT`, `judge.fit_probe`, `cell_metrics`, and the cached `results/celeba/judges/clip_feats/{train,val,test}.npy`.
 - Produces:
-  - `passes_gate(metrics) -> bool` (ab_recall ≥ 0.85 and balanced_acc ≥ 0.85);
+  - `passes_gate(metrics) -> bool` (ab_recall ≥ 0.80 and balanced_acc ≥ 0.80);
   - `run_pair_probe(pair) -> dict`, writing to `ROOT/"judges"/pair/`:
     - `probe.pt`;
     - `kind.txt` = `clip_probe`;

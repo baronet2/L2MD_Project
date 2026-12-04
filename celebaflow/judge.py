@@ -285,7 +285,7 @@ def run_clip():
 
 
 def passes_gate(metrics):
-    return metrics["ab_recall"] >= 0.85 and metrics["balanced_acc"] >= 0.85
+    return metrics["ab_recall"] >= 0.80 and metrics["balanced_acc"] >= 0.80
 
 
 def run_pair_probe(pair, data_path="data/celeba/celeba64.npz"):

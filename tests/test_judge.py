@@ -188,9 +188,9 @@ def test_select_judge_checks_every_non_ab_cell():
 
 
 def test_passes_gate():
-    assert passes_gate({"ab_recall": 0.85, "balanced_acc": 0.85})
-    assert not passes_gate({"ab_recall": 0.849, "balanced_acc": 0.95})
-    assert not passes_gate({"ab_recall": 0.95, "balanced_acc": 0.849})
+    assert passes_gate({"ab_recall": 0.80, "balanced_acc": 0.80})
+    assert not passes_gate({"ab_recall": 0.799, "balanced_acc": 0.95})
+    assert not passes_gate({"ab_recall": 0.95, "balanced_acc": 0.799})
 
 
 def test_load_judge_accepts_folder(tmp_path, monkeypatch):

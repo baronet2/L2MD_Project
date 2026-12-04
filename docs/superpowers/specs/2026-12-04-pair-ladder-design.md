@@ -69,7 +69,7 @@ Pools are drawn without replacement within a replicate. Seeds are 1000·(pair po
 
 ## Judge, per pair
 
-A 4-way CLIP ViT-B-16 linear probe, trained on the cached CLIP features with the same code and selection as `clip_probe`. Gate: AB recall ≥ 0.85 and balanced accuracy ≥ 0.85 on val. Blond × Male's probe scores 0.95 and 0.92. A pair that fails is excluded, and the exclusion is reported. The judge's AB rate on the training AB images is also reported (it was missing in the first study).
+A 4-way CLIP ViT-B-16 linear probe, trained on the cached CLIP features with the same code and selection as `clip_probe`. Gate: AB recall ≥ 0.80 and balanced accuracy ≥ 0.80 on val. Lowered from 0.85 by the user's decision (2026-12-04) after black_smile (0.814 / 0.822) and male_wavy (0.804 / 0.838) missed 0.85 and no spare passed; 0.80 matches the first study's AB-recall rule. The judge enters only the hit rate, not the KID-based tests. Blond × Male's probe scores 0.95 and 0.92. A pair that fails is excluded, and the exclusion is reported. The judge's AB rate on the training AB images is also reported (it was missing in the first study).
 
 ## Moments
 

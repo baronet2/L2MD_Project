@@ -119,5 +119,35 @@ def test_spare_used_when_main_judge_failed(tmp_path, monkeypatch):
     root = tmp_path / "root"
     build_tree(root, ["black_smile", "smile_straight"], [1, 2])
     json.dump({"passes_gate": False}, open(root / "judges" / "black_smile" / "val_metrics.json", "w"))
-    pairs, used, unused = pair_plots.choose_pairs({"black_smile", "smile_straight"}, pair_plots.judge_results(root / "judges"))
-    assert (pairs, used, unused) == (["smile_straight"], ["smile_straight"], [])
+    pairs, used, excl = pair_plots.choose_pairs({"black_smile", "smile_straight"}, pair_plots.judge_results(root / "judges"))
+    assert (pairs, used, excl["judge_failed"]) == (["smile_straight"], ["smile_straight"], ["black_smile"])
+
+
+def test_failed_main_judge_without_spare_cells_is_excluded(tmp_path, monkeypatch):
+    root, fig = tmp_path / "root", tmp_path / "fig"
+    build_tree(root, ["black_smile", "bangs_smile"], [1, 2])
+    json.dump({"passes_gate": False}, open(root / "judges" / "black_smile" / "val_metrics.json", "w"))
+    monkeypatch.setattr(pair_plots, "WS", [1, 2])
+    pair_plots.main(["--eval_root", str(root / "eval"), "--moments", str(root / "moments"),
+                     "--judges", str(root / "judges"), "--fig_dir", str(fig)])
+    tests = json.load(open(fig / "tests.json"))
+    assert tests["exclusions"]["judge_failed"] == ["black_smile"]
+    assert set(pd.read_csv(fig / "best_lambda.csv").pair) == {"bangs_smile"}
+
+
+def test_failed_spare_judge_and_missing_judge_and_no_cells_after_replacement():
+    judges = {"black_smile": {"passes_gate": False}, "smile_straight": {"passes_gate": False}}
+    have = {"black_smile", "smile_straight", "bangs_smile"}
+    pairs, used, excl = pair_plots.choose_pairs(have, judges)
+    assert pairs == [] and used == []
+    assert excl["judge_failed"] == ["black_smile", "smile_straight"] and excl["judge_missing"] == ["bangs_smile"]
+
+
+def test_replaced_main_pair_not_in_no_cells(tmp_path, monkeypatch):
+    root, fig = tmp_path / "root", tmp_path / "fig"
+    build_tree(root, ["black_smile", "smile_straight"], [1, 2])
+    json.dump({"passes_gate": False}, open(root / "judges" / "black_smile" / "val_metrics.json", "w"))
+    monkeypatch.setattr(pair_plots, "WS", [1, 2])
+    pair_plots.main(["--eval_root", str(root / "eval"), "--moments", str(root / "moments"),
+                     "--judges", str(root / "judges"), "--fig_dir", str(fig)])
+    assert "black_smile" not in json.load(open(fig / "tests.json"))["exclusions"]["no_cells"]

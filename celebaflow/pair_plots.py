@@ -219,20 +219,29 @@ def judge_results(judges_dir):
 
 
 def choose_pairs(have_cells, judges):
-    """(pairs analysed, spares used, spares left out). A spare stands in for its main pair when the main pair
-    has no cells or its judge failed the gate; if both have cells and the judge passed, the main pair is used."""
-    pairs, spares_used, spare_unused = [], [], []
+    """(pairs analysed, spares used, exclusions). A pair is analysed only if it has cells and its judge passed
+    the gate (a missing val_metrics.json counts as not passing). A spare stands in for its main pair only
+    when the main pair is not analysable."""
+    def analysable(pair):
+        return pair in have_cells and judges.get(pair, {}).get("passes_gate") is True
+
+    pairs, spares_used = [], []
+    excl = {"judge_failed": [], "judge_missing": [], "spare_unused": []}
     for main_pair in PAIRS:
         spare = next((s for s, m in SPARE_FOR.items() if m == main_pair), None)
-        failed = judges.get(main_pair, {}).get("passes_gate") is False
-        if spare in have_cells and (main_pair not in have_cells or failed):
-            pairs.append(spare)
-            spares_used.append(spare)
-        elif main_pair in have_cells:
+        for pair in (main_pair, spare):
+            if pair in have_cells and pair not in judges:
+                excl["judge_missing"].append(pair)
+            elif pair in have_cells and not judges[pair].get("passes_gate"):
+                excl["judge_failed"].append(pair)
+        if analysable(main_pair):
             pairs.append(main_pair)
             if spare in have_cells:
-                spare_unused.append(spare)
-    return pairs, spares_used, spare_unused
+                excl["spare_unused"].append(spare)
+        elif analysable(spare):
+            pairs.append(spare)
+            spares_used.append(spare)
+    return pairs, spares_used, excl
 
 
 def parse_args(argv=None):
@@ -251,12 +260,13 @@ def main(argv=None):
         raise SystemExit(f"no cells.csv under {args.eval_root}")
     args.fig_dir.mkdir(parents=True, exist_ok=True)
     judges = judge_results(args.judges)
-    pairs, spares_used, spare_unused = choose_pairs(set(cells.condition), judges)
+    pairs, spares_used, exclusions = choose_pairs(set(cells.condition), judges)
+    exclusions["no_cells"] = [p for p in PAIRS if p not in set(cells.condition)]
+    if not pairs:
+        raise SystemExit(f"no pair has cells and a passing judge; exclusions: {exclusions}")
     cells = cells[cells.condition.isin(pairs)]
     moments = load_moments(args.moments, pairs)
-    exclusions = {"no_cells": [p for p in PAIRS if p not in set(cells.condition)],
-                  "no_moments": [p for p in pairs if p not in moments], "no_samples": [],
-                  "spare_unused": spare_unused}
+    exclusions |= {"no_moments": [p for p in pairs if p not in moments], "no_samples": []}
 
     grid = kid_hit_grid(cells)
     best = best_lambda_table(cells, moments)

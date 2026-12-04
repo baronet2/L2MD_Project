@@ -1,4 +1,3 @@
-"""Small MLP velocity field v(x, t, y). y is a multi-hot vector: 1 = class present, 0 = unknown/masked."""
 import math
 
 import torch
@@ -16,7 +15,9 @@ class TimeEmbedding(nn.Module):
 
 
 class VelocityMLP(nn.Module):
-    def __init__(self, n_classes, hidden=256, depth=4, t_dim=32):
+    """v(x, t, y) with y multi-hot over labels (0 = unknown)."""
+
+    def __init__(self, n_classes=2, hidden=256, depth=4, t_dim=32):
         super().__init__()
         self.temb = TimeEmbedding(t_dim)
         layers, d = [], 2 + t_dim + n_classes
@@ -27,8 +28,13 @@ class VelocityMLP(nn.Module):
         self.net = nn.Sequential(*layers)
 
     def forward(self, x, t, y):
-        if t.dim() == 0:
-            t = t.expand(x.shape[0])
-        if y.dim() == 1:
-            y = y.expand(x.shape[0], -1)
+        t = t.expand(x.shape[0]) if t.dim() == 0 else t
+        y = y.expand(x.shape[0], -1) if y.dim() == 1 else y
         return self.net(torch.cat([x, self.temb(t), y], dim=-1))
+
+
+def load_model(path):
+    ck = torch.load(path, map_location="cpu")
+    model = VelocityMLP()
+    model.load_state_dict(ck["state_dict"])
+    return model.eval(), ck["args"]

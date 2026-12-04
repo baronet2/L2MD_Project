@@ -386,15 +386,30 @@ plt.rcParams.update({"savefig.dpi": 200})
 
 
 def save_with_caption(fig, caption, path):
-    fig.text(0.01, 0.01, textwrap.fill(caption, 120), ha="left", va="bottom", fontsize=8, color=MUTED)
-    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    # ~13 characters of 8 pt text per inch; reserve one text line (~0.15 in) per wrapped line
+    lines = textwrap.wrap(caption, int(13 * fig.get_figwidth()))
+    fig.text(0.01, 0.01, "\n".join(lines), ha="left", va="bottom", fontsize=8, color=MUTED)
+    fig.tight_layout(rect=(0, (0.15 * len(lines) + 0.1) / fig.get_figheight(), 1, 1))
     fig.savefig(path)
     plt.close(fig)
+
+
+def spread_labels(ys, gap):
+    """{name: y} -> {name: label y}, moving labels up just enough that neighbours sit at least `gap` apart."""
+    out, last = {}, -np.inf
+    for name, y in sorted(ys.items(), key=lambda kv: kv[1]):
+        last = max(y, last + gap)
+        out[name] = last
+    return out
 
 
 def plot_best_vs_predicted(conds, models, tests, path):
     fig, ax = plt.subplots(figsize=(5.2, 5.4))
     ax.plot([0, LAMBDA_MAX], [0, LAMBDA_MAX], color=GRID, lw=1.5, zorder=0)
+    # Predicted values cluster tightly, so labels go in a column to the right, pushed apart vertically
+    labelled = conds.loc[list(CONDITIONS)].dropna(subset=["lam_star", "best_lambda"])
+    label_y = spread_labels(labelled.best_lambda.to_dict(), gap=0.045)
+    label_x = labelled.lam_star.max() + 0.08
     for c in CONDITIONS:
         row = conds.loc[c]
         mine = models[(models.condition == c)].best_lambda.dropna()
@@ -402,7 +417,8 @@ def plot_best_vs_predicted(conds, models, tests, path):
         if np.isfinite(row.lam_star) and np.isfinite(row.best_lambda):
             ax.errorbar(row.lam_star, row.best_lambda, xerr=1.96 * row.se_jack if np.isfinite(row.se_jack) else None,
                         fmt="o", color=BLUE, ms=6, capsize=3, lw=1.2, zorder=3)
-            ax.annotate(c, (row.lam_star, row.best_lambda), textcoords="offset points", xytext=(5, 5), fontsize=7)
+            ax.annotate(c, (row.lam_star, row.best_lambda), xytext=(label_x, label_y[c]), fontsize=7, va="center",
+                        arrowprops=dict(arrowstyle="-", color=MUTED, lw=0.5))
     ax.set_xlabel("predicted λ̂*  (bars: ±1.96 jackknife SE)")
     ax.set_ylabel("best λ from tuning-noise KID, w = 1")
     p = tests["primary"]
@@ -414,13 +430,16 @@ def plot_best_vs_predicted(conds, models, tests, path):
 
 def plot_lambda_star_t(conds, path):
     fig, ax = plt.subplots(figsize=(6.4, 4.2))
-    for c in CONDITIONS:
+    ends = {c: conds.loc[c, "lam_star_t"][-1] for c in CONDITIONS if conds.loc[c, "lam_star_t"] is not None}
+    label_y = spread_labels(ends, gap=0.022)
+    for c in ends:
         profile = conds.loc[c, "lam_star_t"]
-        if profile is None:
-            continue
         is_center = c == "center"
         ax.plot(TS, profile, color=ORANGE if is_center else MUTED, lw=2.2 if is_center else 1, alpha=1 if is_center else 0.6)
-        ax.annotate(c, (TS[-1], profile[-1]), textcoords="offset points", xytext=(4, 0), fontsize=7, va="center")
+        ax.annotate(c, (TS[-1], profile[-1]), xytext=(TS[-1] + 0.04, label_y[c]), fontsize=7, va="center",
+                    arrowprops=dict(arrowstyle="-", color=MUTED, lw=0.5))
+    ax.set_xlim(right=TS[-1] + 0.17)
+    ax.set_ylim(min(0.75, min(np.min(conds.loc[c, "lam_star_t"]) for c in ends) - 0.03), max([1.02, *label_y.values()]) + 0.03)
     ax.axhspan(0, 1, color=GRID, alpha=0.35, lw=0)
     ax.set_xlabel("t")
     ax.set_ylabel("λ̂*(t)")

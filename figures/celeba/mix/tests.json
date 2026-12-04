@@ -1,0 +1,169 @@
+{
+ "primary": {
+  "n": 7,
+  "rho": 0.0,
+  "p": 0.5182539682539683,
+  "calibration": 0.18686926730657452,
+  "jackknife_share": 0.0,
+  "jackknife_n_models": 21
+ },
+ "primary_field": {
+  "n": 7,
+  "rho": 0.21428571428571425,
+  "p": 0.33075396825396824,
+  "calibration": 0.01011162903361662
+ },
+ "secondary": {
+  "m": {
+   "n": 9,
+   "rho": -0.4216370213557839,
+   "p": 0.8910714285714286,
+   "alternative": "greater",
+   "p_holm": 1.0
+  },
+  "n": {
+   "n": 9,
+   "rho": 0.8432740427115678,
+   "p": 0.9982142857142857,
+   "alternative": "less",
+   "p_holm": 1.0
+  },
+  "equivalence": {
+   "n_pass": 0,
+   "n_evaluated": 7,
+   "n_needed": 6,
+   "pass_count_rule": false,
+   "p": 1.0,
+   "p_definition": "p = min(1, 2*p_(6)) over 7 conditions with data; p_c is the share of bootstrap spreads above 0.25, p_(6) the 6th-smallest p_c. Bonferroni over the 1 conditions allowed to fail. A condition with no data has no p_c.",
+   "per_condition": {
+    "center": {
+     "p": 0.64,
+     "pass": false
+    },
+    "m_low": {
+     "p": 0.465,
+     "pass": false
+    },
+    "m_high": {
+     "p": 0.98,
+     "pass": false
+    },
+    "n_low": {
+     "p": 0.945,
+     "pass": false
+    },
+    "n_high": {
+     "p": 0.23,
+     "pass": false
+    },
+    "A_scarce": {
+     "p": 0.075,
+     "pass": false
+    },
+    "B_scarce": {
+     "p": 0.995,
+     "pass": false
+    }
+   },
+   "p_holm": 1.0
+  }
+ },
+ "n_excluded": {
+  "primary": 0,
+  "primary_field": 0,
+  "secondary_m": 0,
+  "secondary_n": 0
+ },
+ "practical": {
+  "theory_const": {
+   "hit_at_product_kid_w4": {
+    "n": 16,
+    "n_excluded": 5,
+    "mean_diff": -0.00040815960278178104,
+    "lo": -0.0007811179536497589,
+    "hi": -2.9170178155404075e-05
+   },
+   "hit_at_product_kid_w8": {
+    "n": 1,
+    "n_excluded": 20,
+    "mean_diff": 1.1246294927769185e-05,
+    "lo": 1.1246294927769185e-05,
+    "hi": 1.1246294927769185e-05
+   },
+   "kid_w1": {
+    "n": 21,
+    "n_excluded": 0,
+    "mean_diff": -2.394236953421706e-05,
+    "lo": -3.1313101913244516e-05,
+    "hi": -1.7406715380979033e-05
+   }
+  },
+  "theory_sched": {
+   "hit_at_product_kid_w4": {
+    "n": 16,
+    "n_excluded": 5,
+    "mean_diff": 0.00042048273450415175,
+    "lo": -3.789044584464763e-05,
+    "hi": 0.0009496861447865725
+   },
+   "hit_at_product_kid_w8": {
+    "n": 1,
+    "n_excluded": 20,
+    "mean_diff": 0.0002327695670709673,
+    "lo": 0.0002327695670709673,
+    "hi": 0.0002327695670709673
+   },
+   "kid_w1": {
+    "n": 21,
+    "n_excluded": 0,
+    "mean_diff": -1.0673486895989861e-05,
+    "lo": -2.616178164834361e-05,
+    "hi": 4.1488815454473355e-06
+   }
+  },
+  "tuned_constant": {
+   "hit_at_product_kid_w4": {
+    "n": 16,
+    "n_excluded": 5,
+    "mean_diff": -0.00425182150410567,
+    "lo": -0.007928268548300125,
+    "hi": -0.0012955904010777523
+   },
+   "hit_at_product_kid_w8": {
+    "n": 0,
+    "n_excluded": 21,
+    "mean_diff": null,
+    "lo": null,
+    "hi": null
+   },
+   "kid_w1": {
+    "n": 21,
+    "n_excluded": 0,
+    "mean_diff": -0.0001296977404868412,
+    "lo": -0.00017998933976361777,
+    "hi": -7.944419699995652e-05
+   }
+  }
+ },
+ "missing": {
+  "conditions_without_complete_models": [],
+  "conditions_without_moments": [],
+  "models_without_all_candidates": [],
+  "models_without_theory_cells": {},
+  "equivalence_skipped": []
+ },
+ "environment": {
+  "numpy": "2.5.4",
+  "scipy": "1.18.1",
+  "torch": "2.15.0+cu132",
+  "perm_seed": 0,
+  "n_perm_large": 10000,
+  "boot_seed": 0,
+  "n_boot": 200,
+  "practical_n_boot": 2000,
+  "tune_noise_seed": 2,
+  "test_noise_seed": 3,
+  "pandas": "3.1.1",
+  "git_commit": "3d889bb638e3bfa760389c67068c2707ad8e3caa"
+ }
+}

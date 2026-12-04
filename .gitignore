@@ -3,9 +3,4 @@ __pycache__/
 .DS_Store
 .venv/
 data/
-slurm/*.out
-runs/celeba/**/*.pt
-runs/celeba/*.pt
-# Checkpoints needed to reproduce figures/celeba/poster_curve.pdf (UNet EMA via git lfs, see .gitattributes)
-!runs/celeba/classifier.pt
-!runs/celeba/blond_male_bal_pj0.3/ema.pt
+runs/

@@ -93,7 +93,7 @@ def load_test_cells():
 
 
 def plot_metric(cells, condition, metric, path, methods=METHODS, label_fn=label, style_fn=style, subject="Blond Men",
-                legend_outside=False):
+                legend_outside=False, ylabel=None, ymin=0.5):
     d_cond = cells[cells.condition == condition].copy()
     if metric == "kid":
         d_cond["kid"] *= 1e3  # plotted in units of 10^-3 so tick labels stay short
@@ -117,9 +117,9 @@ def plot_metric(cells, condition, metric, path, methods=METHODS, label_fn=label,
         ax.yaxis.set_minor_locator(matplotlib.ticker.NullLocator())
         ax.set_ylabel(f"Test KID ({subject}, ×10⁻³)", color=TEXT)
     else:
-        ax.set_ylim(0.5, 1.0)
-        ax.set_yticks(np.round(np.arange(0.5, 1.0001, 0.05), 2))
-        ax.set_ylabel(f"Mean Test Classifier Rate ({subject})", color=TEXT)
+        ax.set_ylim(ymin, 1.0)
+        ax.set_yticks(np.round(np.arange(ymin, 1.0001, 0.05), 2))
+        ax.set_ylabel(ylabel or f"Mean Test Classifier Rate ({subject})", color=TEXT)
     ax.grid(True, color=GRID, lw=0.6)
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)

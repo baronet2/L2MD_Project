@@ -169,3 +169,26 @@ These are my calls. The user can override any of them.
 - File layout inside the new results tree.
 - How the per-(model, w) eval outputs are merged.
 - Test details.
+
+## Revision 2 (2026-12-05): small joint pools, m = 100
+
+**Why.** In every pair, λ̂* sits near 1 because the product's bias b² outweighs the joint's extra variance σ²_J − c. The ratio ranges from 3.4 for black_smile to 100 for bangs_blond. Shrinking the joint pool should raise σ²_J − c and lower λ̂*. Where the bias is small, the effect should be largest. The user chose to test this on all six pairs at full replicate count (option C, 2026-12-05). That choice raises the compute limit to about 345 GPU-h.
+
+**What changes.** One new condition per pair: m = 100 AB images instead of 500. Everything else is identical to the main pair runs:
+- n_A = n_B = 10,000, 50,000 neither;
+- draw weights and per-draw states as before;
+- the same recipe and judges;
+- 5 replicates;
+- full-grid sampling with 17 methods, w ∈ {1, 2, 4, 8}, 1,000 test images per cell, no tuning noise.
+
+Each AB image's draw weight is unchanged, so it is seen about 607 times (580 at m = 500). The joint state gets 5× fewer distinct images and about 0.9 AB-labelled draws per batch instead of 4.3.
+
+**Naming and paths (my calls).**
+- The condition is `<pair>_m100`, and its models are `<pair>_m100_r1..5`.
+- Pools go in the pair's existing sets directory, next to the m = 500 pools, so the pair's val.npz and judge are reused.
+- Moments are `moments/<pair>_m100.json`. Eval goes to `eval/<pair>_m100_r<k>/w<w>/`.
+- Pool seed is 1000·(30 + pair index) + rep. These seeds are distinct from the m = 500 pools. Replicates at the two m values are independent draws, not nested.
+
+**Analysis.** It reports both conditions per pair side by side: λ̂* and its decomposition (b², σ²_J − c, σ²_P − c), and the KID and classifier-rate grids and samples for every method. Nothing is selected or ranked on the grid, per the user's decision of 2026-12-04.
+
+**Compute.** 30 models × (≈ 1.8 GPU-h training + ≈ 2.3 GPU-h sampling) ≈ 123 GPU-h. Training is submitted as soon as the code is in. The main pair sampling arrays are already queued ahead of it.

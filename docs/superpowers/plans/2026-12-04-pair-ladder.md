@@ -245,3 +245,58 @@ Controller task. Each job is a plan job, under the blanket permission. Log every
   - It covers: the pairs and judges (gate results, exclusions, spares used), λ̂* per pair (raw and `_sens`), the primary and secondary tests, best λ by w, the within-model counts, and the KID and hit-rate grids with links to the figures.
 - [ ] **Step 2: Reviews.** Dispatch `analysis-reviewer` on the results and README, and `code-reviewer` on `git diff f5be494..HEAD -- celebaflow slurm tests`. Triage the findings, then fix or record each one.
 - [ ] **Step 3: Final whole-branch review.** Run it for both studies (deferred from the first study), on the most capable model. Then finish the branch.
+
+---
+
+## Revision 2 (2026-12-05): m = 100 joint pools
+
+Spec: "Revision 2" in `docs/superpowers/specs/2026-12-04-pair-ladder-design.md`. Every Global Constraint above still holds, with these changes: m = 100 for the new conditions, the condition is named `<pair>_m100`, and the pool seed is 1000·(30 + index in PAIRS) + rep.
+
+### Task 9: m = 100 variants end to end
+
+**Files:**
+- Modify: `celebaflow/pair_sets.py`, `slurm/jobs/pair_moments.sh`, `celebaflow/pair_plots.py`
+- Test: `tests/test_pair_sets.py`, `tests/test_pair_plots.py`
+
+**Interfaces:**
+- `pair_sets`:
+  - `M_VARIANTS = {"m100": 100}`;
+  - `condition_name(pair, variant=None) -> str` (`"black_smile"` or `"black_smile_m100"`);
+  - `base_pair(condition) -> str` (strips a known `_m<k>` variant suffix);
+  - `build_pair(pair, data, out_dir, variant=None)`.
+- Variant pools:
+  - written to `sets_dir(pair)/<pair>_m100_r<k>.npz`;
+  - npz keys `condition="<pair>_m100"`, `m=100`, plus `n_ab_total` and `pair` as before;
+  - seed 1000·(30 + PAIRS index) + rep;
+  - val.npz is not rewritten;
+  - CLI `--variant m100` appends `<pair> <pair>_m100_r<k>` lines to `ROOT/"sets"/"tasks.txt"` and adds rows to summary.csv.
+- `pair_moments.sh <condition>`:
+  - `--only <condition>`;
+  - `--sets results/celeba/mix_pairs/sets/<base pair>`;
+  - `--val_key moments`.
+- `pair_plots`:
+  - Analyse every condition present, main and `_m100`.
+  - The judge, the gate and LOG_LIFT come from `base_pair(condition)`. A variant's judge-gate exclusion follows its base pair.
+  - `kid_hit_grid.csv` and `moments.csv` gain `pair`, `condition` and `m` columns.
+  - `moments.csv` adds `b2_sum`, `var_J_minus_cov` and `var_P_minus_cov`.
+  - Figures are per condition, file names using the condition.
+  - New figure `lambda_star_by_m.png`: λ̂* at m = 500 against m = 100 per pair (moment-derived only, with ±1.96 jackknife SE).
+  - Nothing is computed from grid metrics to select or rank λ.
+- `pair_mix_eval` and `bias_variance` need no change: condition comes from the model name, and paths come from the pair. Confirm with a test: `pair_paths("black_smile", "black_smile_m100_r2", 4)` points to `sets_dir("black_smile")/"black_smile_m100_r2.npz"`, and `parse_model_name("black_smile_m100_r2") == ("black_smile_m100", 2)`.
+
+- [ ] Write failing tests:
+  - variant pool sizes, keys and seeds, with seeds distinct from the main pools;
+  - `base_pair`/`condition_name` round trip;
+  - pair_plots on a synthetic tree with one main and one `_m100` condition writes both and `lambda_star_by_m.png`;
+  - the `pair_paths`/`parse_model_name` check above.
+- [ ] Implement.
+- [ ] Run tests/test_pair_sets.py, tests/test_pair_plots.py and tests/test_pair_mix_eval.py in a job.
+- [ ] Commit: "pairs: m=100 variants".
+
+### Task 10: Run m = 100
+
+Controller task.
+1. Build the pools with `pair_sets.sh` (CPU), using the `--variant m100` path.
+2. Submit training as one array over the 30 new tasks.txt lines, with --time 04:00:00.
+3. A driver submits each condition's moments job, then its 5 per-model sampling jobs (8 h).
+4. Run pair_plots and commit "pairs: m=100 results".

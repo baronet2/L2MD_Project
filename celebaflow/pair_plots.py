@@ -64,6 +64,7 @@ def moments_table(conditions, moments, judges):
                      "lambda_star": m.get("lambda_star", np.nan),
                      "se_jack": m.get("se_jack", np.nan), "lambda_star_sens": m.get("lambda_star_sens", np.nan),
                      "b2_sum": m.get("b2_sum", np.nan),
+                     "b2_clipped": m.get("b2_clipped", np.nan),
                      "var_J_minus_cov": m.get("var_J_sum", np.nan) - m.get("cov_sum", np.nan),
                      "var_P_minus_cov": m.get("var_P_sum", np.nan) - m.get("cov_sum", np.nan),
                      "ab_recall": j.get("ab_recall"), "balanced_acc": j.get("balanced_acc"),
@@ -117,7 +118,8 @@ def plot_lambda_star_t(moments, path):
     fig, ax = plt.subplots(figsize=(6.4, 4.2))
     label_y = spread_labels({p: m["lambda_star_t"][-1] for p, m in moments.items()}, gap=0.03)
     for p, m in moments.items():
-        ax.plot(TS, m["lambda_star_t"], color=BLUE if p == "blond_male" else MUTED, lw=1.8 if p == "blond_male" else 1)
+        ax.plot(TS, m["lambda_star_t"], color=BLUE if base_pair(p) == "blond_male" else MUTED,
+                lw=1.8 if base_pair(p) == "blond_male" else 1)
         ax.annotate(p, (TS[-1], m["lambda_star_t"][-1]), xytext=(TS[-1] + 0.04, label_y[p]), fontsize=7, va="center",
                     arrowprops=dict(arrowstyle="-", color=MUTED, lw=0.5))
     ax.set_xlim(right=TS[-1] + 0.2)

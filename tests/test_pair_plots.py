@@ -19,7 +19,8 @@ def build_tree(root, pairs, ws):
     for pair in pairs:
         (root / "moments").mkdir(parents=True, exist_ok=True)
         json.dump({"lambda_star": 0.6 + 0.1 * pairs.index(pair), "se_jack": 0.05, "lambda_star_sens": 0.7,
-                   "var_J_sum": 3.0, "var_P_sum": 2.0, "cov_sum": 1.0, "b2_sum": 0.5,
+                   "var_J_sum": 3.0, "var_P_sum": 2.0, "cov_sum": 1.0, "b2_sum": -0.5 if "m100" in pair else 0.5,
+                   "b2_clipped": 0.0 if "m100" in pair else 0.5,
                    "lambda_star_t": [0.8] * 20}, open(root / "moments" / f"{pair}.json", "w"))
         if not (root / "judges" / base_pair(pair)).exists():
             (root / "judges" / base_pair(pair)).mkdir(parents=True)
@@ -56,7 +57,7 @@ def test_outputs_written(tmp_path, monkeypatch):
     assert set(grid.method) == set(pair_plots.SAMPLE_METHODS) and (grid.n_replicates == 3).all()
     moments = pd.read_csv(fig / "moments.csv")
     assert list(moments.columns) == ["pair", "condition", "m", "log_lift", "lambda_star", "se_jack", "lambda_star_sens",
-                                     "b2_sum", "var_J_minus_cov", "var_P_minus_cov", "ab_recall", "balanced_acc",
+                                     "b2_sum", "b2_clipped", "var_J_minus_cov", "var_P_minus_cov", "ab_recall", "balanced_acc",
                                      "train_ab_rate", "passes_gate"]
     assert moments.passes_gate.all() and len(moments) == 2
 
@@ -148,3 +149,10 @@ def test_variant_dropped_when_base_judge_failed(tmp_path, monkeypatch):
     pair_plots.main(["--eval_root", str(root / "eval"), "--moments", str(root / "moments"),
                      "--judges", str(root / "judges"), "--fig_dir", str(fig)])
     assert set(pd.read_csv(fig / "kid_hit_grid.csv").condition) == {"black_smile"}
+
+
+def test_negative_b2_reported_unclipped_and_clipped(tmp_path, monkeypatch):
+    _, fig, _ = run_main(tmp_path, monkeypatch, ["black_smile", "black_smile_m100"])
+    moments = pd.read_csv(fig / "moments.csv").set_index("condition")
+    assert (moments.loc["black_smile_m100", "b2_sum"], moments.loc["black_smile_m100", "b2_clipped"]) == (-0.5, 0.0)
+    assert (moments.loc["black_smile", "b2_sum"], moments.loc["black_smile", "b2_clipped"]) == (0.5, 0.5)

@@ -9,3 +9,4 @@ runs/celeba/*.pt
 /data
 /results
 .ipynb_checkpoints/
+figures/celeba/mix_pairs/samples_*.png

@@ -43,12 +43,12 @@ def test_outputs_written(tmp_path, monkeypatch):
     root, fig = tmp_path / "root", tmp_path / "fig"
     build_tree(root, ["black_smile", "bangs_smile"], [1, 2])
     pair_plots.main(["--eval_root", str(root / "eval"), "--moments", str(root / "moments"),
-                     "--judges", str(root / "judges"), "--fig_dir", str(fig)])
+                     "--judges", str(root / "judges"), "--fig_dir", str(fig), "--samples_dir", str(fig / "samples")])
     names = {p.name for p in fig.iterdir()}
     expected = {"kid_hit_grid.csv", "moments.csv", "summary.json", "lambda_star_t.png",
-                "kid_vs_lambda_black_smile.png", "hit_vs_lambda_bangs_smile.png",
-                "samples_black_smile_r0.png", "samples_bangs_smile_r2.png"}
-    assert expected <= names
+                "kid_vs_lambda_black_smile.png", "hit_vs_lambda_bangs_smile.png"}
+    assert expected <= names and not any(n.startswith("samples_") for n in names)
+    assert {"samples_black_smile_r0.png", "samples_bangs_smile_r2.png"} <= {p.name for p in (fig / "samples").iterdir()}
     assert not {"best_lambda.csv", "within_model.csv", "tests.json", "best_vs_predicted.png"} & names
     summary = json.load(open(fig / "summary.json"))
     assert "bangs_blond" in summary["exclusions"]["no_cells"]
@@ -72,7 +72,7 @@ def run_main(tmp_path, monkeypatch, pairs):
     root, fig = tmp_path / "root", tmp_path / "fig"
     build_tree(root, pairs, [1, 2])
     pair_plots.main(["--eval_root", str(root / "eval"), "--moments", str(root / "moments"),
-                     "--judges", str(root / "judges"), "--fig_dir", str(fig)])
+                     "--judges", str(root / "judges"), "--fig_dir", str(fig), "--samples_dir", str(fig / "samples")])
     return root, fig, json.load(open(fig / "summary.json"))
 
 
@@ -103,7 +103,7 @@ def test_failed_main_judge_without_spare_cells_is_excluded(tmp_path, monkeypatch
     json.dump({"passes_gate": False}, open(root / "judges" / "black_smile" / "val_metrics.json", "w"))
     monkeypatch.setattr(pair_plots, "WS", [1, 2])
     pair_plots.main(["--eval_root", str(root / "eval"), "--moments", str(root / "moments"),
-                     "--judges", str(root / "judges"), "--fig_dir", str(fig)])
+                     "--judges", str(root / "judges"), "--fig_dir", str(fig), "--samples_dir", str(fig / "samples")])
     tests = json.load(open(fig / "summary.json"))
     assert tests["exclusions"]["judge_failed"] == ["black_smile"]
     assert set(pd.read_csv(fig / "kid_hit_grid.csv").pair) == {"bangs_smile"}
@@ -123,14 +123,14 @@ def test_replaced_main_pair_not_in_no_cells(tmp_path, monkeypatch):
     json.dump({"passes_gate": False}, open(root / "judges" / "black_smile" / "val_metrics.json", "w"))
     monkeypatch.setattr(pair_plots, "WS", [1, 2])
     pair_plots.main(["--eval_root", str(root / "eval"), "--moments", str(root / "moments"),
-                     "--judges", str(root / "judges"), "--fig_dir", str(fig)])
+                     "--judges", str(root / "judges"), "--fig_dir", str(fig), "--samples_dir", str(fig / "samples")])
     assert "black_smile" not in json.load(open(fig / "summary.json"))["exclusions"]["no_cells"]
 
 
 def test_variant_condition_analysed_with_base_judge(tmp_path, monkeypatch):
     _, fig, summary = run_main(tmp_path, monkeypatch, ["black_smile", "black_smile_m100"])
     names = {p.name for p in fig.iterdir()}
-    assert {"kid_vs_lambda_black_smile_m100.png", "hit_vs_lambda_black_smile.png", "samples_black_smile_m100_r2.png",
+    assert {"kid_vs_lambda_black_smile_m100.png", "hit_vs_lambda_black_smile.png",
             "lambda_star_by_m.png"} <= names
     grid = pd.read_csv(fig / "kid_hit_grid.csv")
     assert set(grid.condition) == {"black_smile", "black_smile_m100"} and set(grid.pair) == {"black_smile"}
@@ -147,7 +147,7 @@ def test_variant_dropped_when_base_judge_failed(tmp_path, monkeypatch):
     json.dump({"passes_gate": False}, open(root / "judges" / "bangs_smile" / "val_metrics.json", "w"))
     monkeypatch.setattr(pair_plots, "WS", [1, 2])
     pair_plots.main(["--eval_root", str(root / "eval"), "--moments", str(root / "moments"),
-                     "--judges", str(root / "judges"), "--fig_dir", str(fig)])
+                     "--judges", str(root / "judges"), "--fig_dir", str(fig), "--samples_dir", str(fig / "samples")])
     assert set(pd.read_csv(fig / "kid_hit_grid.csv").condition) == {"black_smile"}
 
 

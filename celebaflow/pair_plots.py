@@ -3,6 +3,7 @@ lambda, and lambda-hat* from the moments. Nothing here selects or ranks lambda f
 
     python -m celebaflow.pair_plots [--eval_root results/celeba/mix_pairs/eval] [--moments .../moments]
                                     [--judges .../judges] [--fig_dir figures/celeba/mix_pairs]
+                                    [--samples_dir results/celeba/mix_pairs/figures/samples_grid_all]
 
 Pairs with no cells or no moments are listed under "exclusions" in summary.json.
 """
@@ -22,6 +23,7 @@ from celebaflow.mix_plots import (IMG, SAMPLE_GAP, TILE_COLS, TILE_ROWS, W_COLOR
 from celebaflow.pair_sets import LOG_LIFT, PAIRS, ROOT, SPARE_FOR, base_pair, m_of
 
 FIG_DIR = Path("figures/celeba/mix_pairs")
+SAMPLES_DIR = ROOT / "figures" / "samples_grid_all"  # large; kept out of git
 WS = [1, 2, 4, 8]
 CONST_METHODS = {f"lam{l:g}": l for l in FINE_LAMS}
 SAMPLE_METHODS = tuple(CONST_METHODS) + ("theory_const", "theory_sched")
@@ -188,6 +190,7 @@ def parse_args(argv=None):
     ap.add_argument("--moments", type=Path, default=ROOT / "moments")
     ap.add_argument("--judges", type=Path, default=ROOT / "judges")
     ap.add_argument("--fig_dir", type=Path, default=FIG_DIR)
+    ap.add_argument("--samples_dir", type=Path, default=SAMPLES_DIR)
     return ap.parse_args(argv)
 
 
@@ -197,6 +200,7 @@ def main(argv=None):
     if cells.empty:
         raise SystemExit(f"no cells.csv under {args.eval_root}")
     args.fig_dir.mkdir(parents=True, exist_ok=True)
+    args.samples_dir.mkdir(parents=True, exist_ok=True)
     judges = judge_results(args.judges)
     present = set(cells.condition)
     pairs, spares_used, exclusions = choose_pairs({c for c in present if base_pair(c) == c}, judges)
@@ -218,7 +222,7 @@ def main(argv=None):
         for metric in ("kid", "hit"):
             plot_metric_vs_lambda(grid, cond, metric, args.fig_dir / f"{metric}_vs_lambda_{cond}.png")
     for model in sorted(set(cells.model)):
-        sample_figure(model, args.eval_root, args.fig_dir / f"samples_{model}.png", exclusions["no_samples"])
+        sample_figure(model, args.eval_root, args.samples_dir / f"samples_{model}.png", exclusions["no_samples"])
     if moments:
         plot_lambda_star_t(moments, args.fig_dir / "lambda_star_t.png")
     if len(table.dropna(subset=["lambda_star"]).m.unique()) == 2:

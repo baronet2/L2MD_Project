@@ -92,19 +92,20 @@ def load_test_cells():
     return cells[(cells.noise == "test") & cells.method.isin(METHODS)]
 
 
-def plot_metric(cells, condition, metric, path):
+def plot_metric(cells, condition, metric, path, methods=METHODS, label_fn=label, style_fn=style, subject="Blond Men",
+                legend_outside=False):
     d_cond = cells[cells.condition == condition].copy()
     if metric == "kid":
         d_cond["kid"] *= 1e3  # plotted in units of 10^-3 so tick labels stay short
     by = d_cond.groupby(["method", "w"])[metric].agg(["mean", "std", "count"]).reset_index()
-    fig, ax = plt.subplots(figsize=(5.2, 4.3))
-    for method in METHODS:
+    fig, ax = plt.subplots(figsize=(7.4 if legend_outside else 5.2, 4.3))
+    for method in methods:
         d = by[by.method == method].sort_values("w")
         if d.empty:
             continue
         # clip_on=False keeps markers at a hit rate of exactly 1.0 whole on the top edge of the axes
-        ax.errorbar(d.w, d["mean"], yerr=d["std"], label=label(method), capsize=1.8, elinewidth=0.6, clip_on=False,
-                    **style(method))
+        ax.errorbar(d.w, d["mean"], yerr=d["std"], label=label_fn(method), capsize=1.8, elinewidth=0.6, clip_on=False,
+                    **style_fn(method))
     ax.set_xscale("log", base=2)
     ax.set_xticks(WS, [str(w) for w in WS])
     ax.minorticks_off()
@@ -114,30 +115,33 @@ def plot_metric(cells, condition, metric, path):
         ax.yaxis.set_major_locator(matplotlib.ticker.LogLocator(base=10, subs=(1, 1.5, 2, 2.5, 3, 4, 5, 6, 8)))
         ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda y, _: f"{y:g}"))
         ax.yaxis.set_minor_locator(matplotlib.ticker.NullLocator())
-        ax.set_ylabel("Test KID (Blond Men, ×10⁻³)", color=TEXT)
+        ax.set_ylabel(f"Test KID ({subject}, ×10⁻³)", color=TEXT)
     else:
         ax.set_ylim(0.5, 1.0)
         ax.set_yticks(np.round(np.arange(0.5, 1.0001, 0.05), 2))
-        ax.set_ylabel("Mean Test Classifier Rate (Blond Men)", color=TEXT)
+        ax.set_ylabel(f"Mean Test Classifier Rate ({subject})", color=TEXT)
     ax.grid(True, color=GRID, lw=0.6)
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
     ax.tick_params(colors=TEXT, labelsize=8)
-    ax.legend(fontsize=7.5, frameon=False, loc="best")
+    if legend_outside:
+        ax.legend(fontsize=7.5, frameon=False, loc="center left", bbox_to_anchor=(1.02, 0.5))
+    else:
+        ax.legend(fontsize=7.5, frameon=False, loc="best")
     fig.tight_layout()
     fig.savefig(path, dpi=DPI)
     plt.close(fig)
 
 
-def plot_samples(condition, path, gap=6, rows_per_cell=2):
-    d = np.load(OUT / f"samples_{condition}.npz")
+def plot_samples(npz_path, path, methods=METHODS, label_fn=label, gap=6, rows_per_cell=2):
+    d = np.load(npz_path)
     per_row = N_SAMPLES // rows_per_cell
     size = 64
     cell_h, cell_w = rows_per_cell * size, per_row * size
-    H = len(METHODS) * cell_h + (len(METHODS) - 1) * gap
+    H = len(methods) * cell_h + (len(methods) - 1) * gap
     W = len(WS) * cell_w + (len(WS) - 1) * gap
     canvas = np.full((H, W, 3), 255, dtype=np.uint8)
-    for i, method in enumerate(METHODS):
+    for i, method in enumerate(methods):
         for j, w in enumerate(WS):
             imgs = d[f"{method}_w{w}"].transpose(0, 2, 3, 1)
             y0, x0 = i * (cell_h + gap), j * (cell_w + gap)
@@ -150,8 +154,8 @@ def plot_samples(condition, path, gap=6, rows_per_cell=2):
     ax.imshow(canvas, interpolation="nearest")
     ax.set_xticks([j * (cell_w + gap) + cell_w / 2 for j in range(len(WS))], [f"w = {w}" for w in WS], fontsize=11)
     ax.xaxis.tick_top()
-    ax.set_yticks([i * (cell_h + gap) + cell_h / 2 for i in range(len(METHODS))],
-                  [label(m).replace(" (", "\n(").replace("theory λ*(t) schedule", "theory\nλ*(t) schedule") for m in METHODS],
+    ax.set_yticks([i * (cell_h + gap) + cell_h / 2 for i in range(len(methods))],
+                  [label_fn(m).replace(" (", "\n(").replace("theory ", "theory\n") for m in methods],
                   fontsize=10)
     ax.tick_params(length=0, colors=TEXT)
     for s in ax.spines.values():
@@ -160,15 +164,15 @@ def plot_samples(condition, path, gap=6, rows_per_cell=2):
     plt.close(fig)
 
 
-def plot_lambda_star_t(condition, path):
+def plot_lambda_star_t(moments_path, path, rep_colors=LAMBDA_COLORS[2:], legend_outside=False):
     """The theory lambda*(t) from the moments: the pooled estimate over all replicates, and each replicate's
     leave-one-out schedule (the one its theory_sched samples used, before clipping to [0, 1.5])."""
     import json
     from celebaflow.bias_variance import TS
-    m = json.load(open(MIX / "moments" / f"{condition}.json"))
-    fig, ax = plt.subplots(figsize=(5.2, 4.3))
+    m = json.load(open(moments_path))
+    fig, ax = plt.subplots(figsize=(7.4 if legend_outside else 5.2, 4.3))
     for rep, sched in zip(m["reps"], m["lambda_star_t_loo"]):
-        ax.plot(TS, sched, color=LAMBDA_COLORS[1 + rep], lw=0.9, marker=".", ms=3,
+        ax.plot(TS, sched, color=rep_colors[rep - 1], lw=0.9, marker=".", ms=3,
                 label=f"leave-one-out λ̂*(t), used by replicate {rep}")
     ax.plot(TS, m["lambda_star_t"], color=SCHED_COLOR, marker="*", ms=6, lw=1.4,
             label=f"λ̂*(t), all replicates  (constant λ̂* = {m['lambda_star']:.2f})")
@@ -179,9 +183,12 @@ def plot_lambda_star_t(condition, path):
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
     ax.tick_params(colors=TEXT, labelsize=8)
-    ax.legend(fontsize=7, frameon=False, loc="lower left")
+    if legend_outside:
+        ax.legend(fontsize=7, frameon=False, loc="center left", bbox_to_anchor=(1.02, 0.5))
+    else:
+        ax.legend(fontsize=7, frameon=False, loc="lower left")
     fig.tight_layout()
-    fig.savefig(path, dpi=DPI)
+    fig.savefig(path, dpi=DPI, bbox_inches="tight" if legend_outside else None)
     plt.close(fig)
 
 
@@ -189,11 +196,11 @@ def run_plots(conditions):
     FIGS.mkdir(parents=True, exist_ok=True)
     cells = load_test_cells()
     for condition in conditions:
-        plot_lambda_star_t(condition, FIGS / f"lambda_star_t_{condition}.png")
+        plot_lambda_star_t(MIX / "moments" / f"{condition}.json", FIGS / f"lambda_star_t_{condition}.png")
         plot_metric(cells, condition, "kid", FIGS / f"kid_vs_w_{condition}.png")
         plot_metric(cells, condition, "hit", FIGS / f"hit_vs_w_{condition}.png")
         if (OUT / f"samples_{condition}.npz").exists():
-            plot_samples(condition, FIGS / f"samples_{condition}.png")
+            plot_samples(OUT / f"samples_{condition}.npz", FIGS / f"samples_{condition}.png")
         else:
             print("no samples yet for", condition, flush=True)
         print("plotted", condition, flush=True)

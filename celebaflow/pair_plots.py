@@ -15,6 +15,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from celebaflow import kid_baseline
 from celebaflow.bias_variance import TS
 from celebaflow.guidance_mix import FINE_LAMS
 from celebaflow.independence_plots import BLUE, GRID, MUTED
@@ -80,6 +81,9 @@ def plot_metric_vs_lambda(grid, condition, metric, path):
     for w, r in rows.groupby("w"):
         ax.errorbar(r.lam, r[f"{metric}_mean"], yerr=r[f"{metric}_sd"].fillna(0), marker="o", ms=3.5, lw=1.4,
                     capsize=2.5, color=W_COLORS.get(int(w), MUTED), label=f"w = {w:g}")
+    baseline = kid_baseline.load(base_pair(condition)) if metric == "kid" else None
+    if baseline is not None:  # raw KID here, not x1e3 as in the by-w figures
+        ax.axhline(baseline, color="#888888", lw=1.0, ls="--", label="real training images (baseline)")
     ax.set_xlabel("λ  (0 = product, 1 = joint)")
     ax.set_ylabel("test KID (lower is better)" if metric == "kid" else "hit rate")
     if metric == "hit":

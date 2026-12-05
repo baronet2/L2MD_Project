@@ -19,6 +19,8 @@ import numpy as np
 import pandas as pd
 import torch
 
+from celebaflow import kid_baseline
+
 MIX = Path("results/celeba/mix")
 OUT = Path("results/celeba/mix_by_w")
 FIGS = Path("figures/celeba/mix_by_w")
@@ -93,7 +95,8 @@ def load_test_cells():
 
 
 def plot_metric(cells, condition, metric, path, methods=METHODS, label_fn=label, style_fn=style, subject="Blond Men",
-                legend_outside=False, ylabel=None, ymin=0.5):
+                legend_outside=False, ylabel=None, ymin=0.5, baseline=None):
+    """baseline is the raw KID of real training images, drawn as a dashed grey line on the KID panel."""
     d_cond = cells[cells.condition == condition].copy()
     if metric == "kid":
         d_cond["kid"] *= 1e3  # plotted in units of 10^-3 so tick labels stay short
@@ -116,6 +119,9 @@ def plot_metric(cells, condition, metric, path, methods=METHODS, label_fn=label,
         ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda y, _: f"{y:g}"))
         ax.yaxis.set_minor_locator(matplotlib.ticker.NullLocator())
         ax.set_ylabel(f"Test KID ({subject}, ×10⁻³)", color=TEXT)
+        if baseline is not None:
+            ax.axhline(baseline * 1e3, color="#888888", lw=1.0, ls="--", label="real training images (baseline)")
+            ax.autoscale_view()  # axhline alone leaves the limits at the data's range
     else:
         ax.set_ylim(ymin, 1.0)
         ax.set_yticks(np.round(np.arange(ymin, 1.0001, 0.05), 2))
@@ -197,7 +203,8 @@ def run_plots(conditions):
     cells = load_test_cells()
     for condition in conditions:
         plot_lambda_star_t(MIX / "moments" / f"{condition}.json", FIGS / f"lambda_star_t_{condition}.png")
-        plot_metric(cells, condition, "kid", FIGS / f"kid_vs_w_{condition}.png")
+        plot_metric(cells, condition, "kid", FIGS / f"kid_vs_w_{condition}.png",
+                    baseline=kid_baseline.load("blond_male"))
         plot_metric(cells, condition, "hit", FIGS / f"hit_vs_w_{condition}.png")
         if (OUT / f"samples_{condition}.npz").exists():
             plot_samples(OUT / f"samples_{condition}.npz", FIGS / f"samples_{condition}.png")

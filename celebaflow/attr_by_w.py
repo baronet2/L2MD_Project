@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from celebaflow import mix_by_w, pair_by_w
+from celebaflow import kid_baseline, mix_by_w, pair_by_w
 from celebaflow.pair_sets import PAIRS, ROOT as PAIRS_ROOT, base_pair
 
 MIX = mix_by_w.MIX
@@ -102,14 +102,15 @@ def prob_ymin(d, condition, metric):
     return 0.5 if low >= 0.5 else float(np.floor(round(low / 0.05, 9)) * 0.05)
 
 
-def plot_condition(d, condition, a, b, out_dir, methods, label_fn, style_fn):
+def plot_condition(d, condition, a, b, out_dir, methods, label_fn, style_fn, baseline_pair):
     out_dir.mkdir(parents=True, exist_ok=True)
     ylabels = {"pA": f"P({a})", "pB": f"P({b})", "pAB": f"P({a}, {b})"}
     for metric, suffix in (("kid", "kid"), ("pA", "pA"), ("pB", "pB"), ("pAB", "pAB")):
         mix_by_w.plot_metric(d, condition, metric, out_dir / f"{condition}_{suffix}.png", methods=methods,
                              label_fn=label_fn, style_fn=style_fn, subject=f"{a} & {b}", legend_outside=True,
                              ylabel=ylabels.get(metric),
-                             ymin=0.5 if metric == "kid" else prob_ymin(d, condition, metric))
+                             ymin=0.5 if metric == "kid" else prob_ymin(d, condition, metric),
+                             baseline=kid_baseline.load(baseline_pair) if metric == "kid" else None)
     print("plotted", condition, flush=True)
 
 
@@ -120,7 +121,7 @@ def run_blond_male(d, out_dir):
         if why:
             print("SKIPPED", condition, why, flush=True)
             continue
-        plot_condition(d, condition, "Blond", "Male", out_dir, BM_METHODS, bm_label, bm_style)
+        plot_condition(d, condition, "Blond", "Male", out_dir, BM_METHODS, bm_label, bm_style, "blond_male")
         done.append(condition)
     return done
 
@@ -133,7 +134,8 @@ def run_pairs(d, out_dir):
             print("SKIPPED", condition, why, flush=True)
             continue
         a, b = (WORDS[x] for x in PAIRS[base_pair(condition)])
-        plot_condition(d, condition, a, b, out_dir, pair_by_w.METHODS, pair_by_w.label, pair_by_w.style)
+        plot_condition(d, condition, a, b, out_dir, pair_by_w.METHODS, pair_by_w.label, pair_by_w.style,
+                       base_pair(condition))
         done.append(condition)
     return done
 

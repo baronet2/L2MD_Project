@@ -25,3 +25,37 @@ def test_first_study_figures_still_written(tmp_path, monkeypatch):
     mix_by_w.run_plots(["center"])
     assert {p.name for p in figs.iterdir()} == {"kid_vs_w_center.png", "hit_vs_w_center.png",
                                                 "lambda_star_t_center.png", "samples_center.png"}
+
+
+def _kid_cells():
+    rows = [{"condition": "center", "method": "product", "w": w, "kid": 0.004 + 0.001 * r, "hit": 0.5}
+            for w in mix_by_w.WS for r in range(2)]
+    return pd.DataFrame(rows)
+
+
+def _dashed_grey_lines(monkeypatch, tmp_path, baseline):
+    """Plot the KID panel with the cached baseline (None: no file) and return the dashed grey lines and the y-limits."""
+    import json
+    from celebaflow import kid_baseline
+    monkeypatch.setattr(kid_baseline, "DIR", tmp_path / "kid_baseline")
+    if baseline is not None:
+        (tmp_path / "kid_baseline").mkdir()
+        json.dump({"kid": baseline}, open(tmp_path / "kid_baseline" / "blond_male.json", "w"))
+    seen = {}
+    monkeypatch.setattr(mix_by_w.plt, "close", lambda fig: seen.update(ax=fig.axes[0]))
+    mix_by_w.plot_metric(_kid_cells(), "center", "kid", tmp_path / "kid.png", methods=["product"],
+                         baseline=kid_baseline.load("blond_male"))
+    ax = seen["ax"]
+    return [ln for ln in ax.lines if ln.get_linestyle() == "--" and ln.get_color() == "#888888"], ax.get_ylim()
+
+
+def test_baseline_line_drawn_and_axis_reaches_it(tmp_path, monkeypatch):
+    lines, (lo, hi) = _dashed_grey_lines(monkeypatch, tmp_path, baseline=0.0005)
+    assert len(lines) == 1 and lines[0].get_ydata()[0] == 0.5
+    assert lo <= 0.5 <= hi
+    assert lines[0].get_label() == "real training images (baseline)"
+
+
+def test_no_baseline_file_draws_no_line(tmp_path, monkeypatch):
+    lines, _ = _dashed_grey_lines(monkeypatch, tmp_path, baseline=None)
+    assert lines == []

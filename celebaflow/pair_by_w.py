@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from celebaflow import mix_by_w
+from celebaflow import kid_baseline, mix_by_w
 from celebaflow.guidance_mix import FINE_LAMS
 from celebaflow.pair_sets import PAIRS, ROOT, base_pair
 
@@ -125,7 +125,8 @@ def run_plots(conditions, figs=FIGS, sample_figs=SAMPLE_FIGS, root=ROOT, samples
                                      legend_outside=True)
         for metric, name in (("kid", "kid_vs_w"), ("hit", "hit_vs_w")):
             mix_by_w.plot_metric(cells, condition, metric, figs / f"{name}_{condition}.png", methods=METHODS,
-                                 label_fn=label, style_fn=style, subject=subject, legend_outside=True)
+                                 label_fn=label, style_fn=style, subject=subject, legend_outside=True,
+                                 baseline=kid_baseline.load(base_pair(condition)) if metric == "kid" else None)
         npz = samples / f"samples_{condition}.npz"
         if npz.exists():
             mix_by_w.plot_samples(npz, sample_figs / f"samples_{condition}.png", methods=METHODS, label_fn=label)

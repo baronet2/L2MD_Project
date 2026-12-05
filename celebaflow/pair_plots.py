@@ -19,7 +19,7 @@ from celebaflow.guidance_mix import FINE_LAMS
 from celebaflow.independence_plots import BLUE, GRID, MUTED
 from celebaflow.mix_plots import (IMG, SAMPLE_GAP, TILE_COLS, TILE_ROWS, W_COLORS, git_commit, jsonable,
                                   sample_mosaic, save_with_caption, spread_labels)
-from celebaflow.pair_sets import LOG_LIFT, PAIRS, ROOT, SPARE_FOR
+from celebaflow.pair_sets import LOG_LIFT, PAIRS, ROOT, SPARE_FOR, base_pair, m_of
 
 FIG_DIR = Path("figures/celeba/mix_pairs")
 WS = [1, 2, 4, 8]
@@ -34,37 +34,45 @@ def load_cells(eval_root):
     return cells.drop_duplicates(["model", "method", "w", "noise"])
 
 
-def load_moments(moments_dir, pairs):
-    paths = {p: Path(moments_dir) / f"{p}.json" for p in pairs}
+def load_moments(moments_dir, conditions):
+    paths = {c: Path(moments_dir) / f"{c}.json" for c in conditions}
     return {p: json.load(open(path)) for p, path in paths.items() if path.exists()}
 
 
 def kid_hit_grid(cells):
-    """Test-noise KID and hit rate per pair x method x w: mean and SD over the replicates."""
+    """Test-noise KID and hit rate per condition x method x w: mean and SD over the replicates."""
     test = cells[cells.noise == "test"]
     out = test.groupby(["condition", "method", "w"]).agg(
         lam=("lam", "mean"), kid_mean=("kid", "mean"), kid_sd=("kid", "std"), kid_se_mean=("kid_se", "mean"),
         hit_mean=("hit", "mean"), hit_sd=("hit", "std"), n_replicates=("model", "nunique")).reset_index()
-    return out.rename(columns={"condition": "pair"}).sort_values(["pair", "w", "lam"]).reset_index(drop=True)
+    out.insert(0, "pair", out.condition.map(base_pair))
+    out.insert(2, "m", out.condition.map(m_of))
+    return out.sort_values(["condition", "w", "lam"]).reset_index(drop=True)
 
 
 # ---------------------------------------------------------------- figures
 
 
-def moments_table(pairs, moments, judges):
-    """Moment-derived lambda-hat* and judge numbers per pair; nothing computed from the grid's metrics."""
+def moments_table(conditions, moments, judges):
+    """Moment-derived lambda-hat*, its decomposition and judge numbers per condition; nothing computed from the
+    grid's metrics. The judge belongs to the condition's base pair."""
     rows = []
-    for pair in pairs:
-        m, j = moments.get(pair, {}), judges.get(pair, {})
-        rows.append({"pair": pair, "log_lift": LOG_LIFT.get(pair, np.nan), "lambda_star": m.get("lambda_star", np.nan),
+    for cond in conditions:
+        pair = base_pair(cond)
+        m, j = moments.get(cond, {}), judges.get(pair, {})
+        rows.append({"pair": pair, "condition": cond, "m": m_of(cond), "log_lift": LOG_LIFT.get(pair, np.nan),
+                     "lambda_star": m.get("lambda_star", np.nan),
                      "se_jack": m.get("se_jack", np.nan), "lambda_star_sens": m.get("lambda_star_sens", np.nan),
+                     "b2_sum": m.get("b2_sum", np.nan),
+                     "var_J_minus_cov": m.get("var_J_sum", np.nan) - m.get("cov_sum", np.nan),
+                     "var_P_minus_cov": m.get("var_P_sum", np.nan) - m.get("cov_sum", np.nan),
                      "ab_recall": j.get("ab_recall"), "balanced_acc": j.get("balanced_acc"),
                      "train_ab_rate": j.get("train_ab_rate"), "passes_gate": j.get("passes_gate")})
     return pd.DataFrame(rows)
 
 
-def plot_metric_vs_lambda(grid, pair, metric, path):
-    rows = grid[(grid.pair == pair) & grid.method.isin(CONST_METHODS)]
+def plot_metric_vs_lambda(grid, condition, metric, path):
+    rows = grid[(grid.condition == condition) & grid.method.isin(CONST_METHODS)]
     fig, ax = plt.subplots(figsize=(5.2, 3.8))
     for w, r in rows.groupby("w"):
         ax.errorbar(r.lam, r[f"{metric}_mean"], yerr=r[f"{metric}_sd"].fillna(0), marker="o", ms=3.5, lw=1.4,
@@ -75,7 +83,7 @@ def plot_metric_vs_lambda(grid, pair, metric, path):
         ax.set_ylim(0, 1)
     ax.grid(color=GRID, lw=0.6)
     ax.legend(frameon=False, fontsize=8)
-    save_with_caption(fig, f"{pair}: mean over {int(rows.n_replicates.max())} replicates; bars are the replicate SD.", path)
+    save_with_caption(fig, f"{condition}: mean over {int(rows.n_replicates.max())} replicates; bars are the replicate SD.", path)
 
 
 def sample_figure(model, eval_root, path, missing):
@@ -117,6 +125,22 @@ def plot_lambda_star_t(moments, path):
     ax.set_xlabel("t")
     ax.set_ylabel("λ̂*(t)")
     save_with_caption(fig, "Shaded band: λ between product (0) and joint (1). Blue: blond_male.", path)
+
+
+def plot_lambda_star_by_m(table, path):
+    """lambda-hat* at m = 500 (x) against m = 100 (y), one point per pair that has both; bars are ±1.96 jackknife SE."""
+    wide = table.pivot(index="pair", columns="m", values=["lambda_star", "se_jack"]).dropna()
+    fig, ax = plt.subplots(figsize=(4.6, 4.4))
+    ax.plot([0, 1], [0, 1], color=MUTED, lw=0.8, ls="--")
+    ax.errorbar(wide[("lambda_star", 500)], wide[("lambda_star", 100)], xerr=1.96 * wide[("se_jack", 500)],
+                yerr=1.96 * wide[("se_jack", 100)], fmt="o", ms=4, color=BLUE, capsize=2.5, lw=1)
+    for pair, row in wide.iterrows():
+        ax.annotate(pair, (row[("lambda_star", 500)], row[("lambda_star", 100)]), xytext=(4, 4),
+                    textcoords="offset points", fontsize=7)
+    ax.set_xlabel("λ̂* at m = 500")
+    ax.set_ylabel("λ̂* at m = 100")
+    ax.grid(color=GRID, lw=0.6)
+    save_with_caption(fig, "Moment-derived λ̂* only. Dashed line: equal. Bars: ±1.96 jackknife SE.", path)
 
 
 # ---------------------------------------------------------------- CLI
@@ -172,25 +196,31 @@ def main(argv=None):
         raise SystemExit(f"no cells.csv under {args.eval_root}")
     args.fig_dir.mkdir(parents=True, exist_ok=True)
     judges = judge_results(args.judges)
-    pairs, spares_used, exclusions = choose_pairs(set(cells.condition), judges)
-    exclusions["no_cells"] = [p for p in PAIRS if p not in set(cells.condition)]
+    present = set(cells.condition)
+    pairs, spares_used, exclusions = choose_pairs({c for c in present if base_pair(c) == c}, judges)
+    exclusions["no_cells"] = [p for p in PAIRS if p not in present]
     if not pairs:
         raise SystemExit(f"no pair has cells and a passing judge; exclusions: {exclusions}")
-    cells = cells[cells.condition.isin(pairs)]
-    moments = load_moments(args.moments, pairs)
-    exclusions |= {"no_moments": [p for p in pairs if p not in moments], "no_samples": []}
+    # A variant follows its base pair's judge gate.
+    conditions = sorted(c for c in present if base_pair(c) in pairs)
+    cells = cells[cells.condition.isin(conditions)]
+    moments = load_moments(args.moments, conditions)
+    exclusions |= {"no_moments": [c for c in conditions if c not in moments], "no_samples": []}
 
     grid = kid_hit_grid(cells)
     grid.to_csv(args.fig_dir / "kid_hit_grid.csv", index=False)
-    moments_table(pairs, moments, judges).to_csv(args.fig_dir / "moments.csv", index=False)
+    table = moments_table(conditions, moments, judges)
+    table.to_csv(args.fig_dir / "moments.csv", index=False)
 
-    for pair in pairs:
+    for cond in conditions:
         for metric in ("kid", "hit"):
-            plot_metric_vs_lambda(grid, pair, metric, args.fig_dir / f"{metric}_vs_lambda_{pair}.png")
+            plot_metric_vs_lambda(grid, cond, metric, args.fig_dir / f"{metric}_vs_lambda_{cond}.png")
     for model in sorted(set(cells.model)):
         sample_figure(model, args.eval_root, args.fig_dir / f"samples_{model}.png", exclusions["no_samples"])
     if moments:
         plot_lambda_star_t(moments, args.fig_dir / "lambda_star_t.png")
+    if len(table.dropna(subset=["lambda_star"]).m.unique()) == 2:
+        plot_lambda_star_by_m(table.dropna(subset=["lambda_star"]), args.fig_dir / "lambda_star_by_m.png")
 
     models_per_pair = cells.groupby("condition").model.nunique().to_dict()
     summary = {"pairs": pairs, "spares_used": spares_used, "exclusions": exclusions,

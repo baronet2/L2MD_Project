@@ -80,3 +80,55 @@ def test_default_paths_unchanged():
 def test_seeds_distinct():
     seeds = [pair_sets.pool_seed(p, r) for p in list(PAIRS) + list(SPARES) for r in range(1, pair_sets.REPS + 1)]
     assert len(seeds) == len(set(seeds)) == 50
+
+
+def test_condition_name_round_trip():
+    for pair in PAIRS:
+        assert pair_sets.condition_name(pair) == pair
+        assert pair_sets.condition_name(pair, "m100") == f"{pair}_m100"
+        assert pair_sets.base_pair(pair) == pair
+        assert pair_sets.base_pair(pair_sets.condition_name(pair, "m100")) == pair
+    assert pair_sets.m_of("black_smile") == 500 and pair_sets.m_of("black_smile_m100") == 100
+
+
+def test_variant_pools(monkeypatch, tmp_path):
+    shrink(monkeypatch)
+    data = make_data()
+    names = pair_sets.build_pair("bangs_male", data, tmp_path, variant="m100")
+    assert names == ["bangs_male_m100_r1", "bangs_male_m100_r2"]
+    assert not (tmp_path / "val.npz").exists()
+    cells = cells_of(data["attrs"], pair_cols(ATTR_NAMES, "bangs_male"))
+    for name in names:
+        pool = np.load(tmp_path / f"{name}.npz")
+        assert str(pool["condition"]) == "bangs_male_m100" and str(pool["pair"]) == "bangs_male"
+        assert int(pool["m"]) == 100 and len(pool["ab"]) == 100 and len(pool["a_only"]) == 100
+        assert int(pool["n_ab_total"]) == int(((data["split"] == 0) & (cells == 3)).sum())
+        assert (cells[pool["ab"]] == 3).all() and (data["split"][pool["ab"]] == 0).all()
+
+
+def test_variant_seeds_distinct_from_main():
+    main = {pair_sets.pool_seed(p, r) for p in list(PAIRS) + list(SPARES) for r in range(1, 6)}
+    variant = [pair_sets.pool_seed(p, r, "m100") for p in PAIRS for r in range(1, 6)]
+    assert len(set(variant)) == 30 and not main & set(variant)
+    assert pair_sets.pool_seed("black_smile", 2, "m100") == 30002
+
+
+def test_variant_cli_appends_without_touching_existing(monkeypatch, tmp_path):
+    shrink(monkeypatch)
+    root = tmp_path / "mix_pairs"
+    monkeypatch.setattr(pair_sets, "ROOT", root)
+    np.savez(tmp_path / "data.npz", **make_data())
+    monkeypatch.setattr(pair_sets, "DATA", tmp_path / "data.npz")
+    pair_sets.main(["--pairs", "bangs_male,black_smile"])
+    tasks = (root / "sets" / "tasks.txt").read_bytes()
+    val = (root / "sets" / "bangs_male" / "val.npz").read_bytes()
+    main_pool = (root / "sets" / "bangs_male" / "bangs_male_r1.npz").read_bytes()
+    pair_sets.main(["--pairs", "bangs_male,black_smile", "--variant", "m100"])
+    new_tasks = (root / "sets" / "tasks.txt").read_bytes()
+    assert new_tasks.startswith(tasks)
+    assert new_tasks.decode().splitlines()[len(tasks.decode().splitlines())] == "bangs_male bangs_male_m100_r1"
+    assert (root / "sets" / "bangs_male" / "val.npz").read_bytes() == val
+    assert (root / "sets" / "bangs_male" / "bangs_male_r1.npz").read_bytes() == main_pool
+    import csv
+    pools = [r["pool"] for r in csv.DictReader(open(root / "sets" / "summary.csv"))]
+    assert len(pools) == len(set(pools)) == 8 and "black_smile_m100_r2" in pools

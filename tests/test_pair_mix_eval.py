@@ -154,3 +154,12 @@ def test_lams_table_and_methods_filter():
 def test_lams_without_out_or_pair_exits():
     with pytest.raises(SystemExit):
         parse_args(["--model", "center_r1", "--lams", "1.25,4"])
+
+
+def test_variant_condition_paths_and_name():
+    from celebaflow.pair_mix_eval import parse_model_name
+    from celebaflow.pair_sets import sets_dir
+    paths = pair_paths("black_smile", "black_smile_m100_r2", 4)
+    assert paths["model_set"] == sets_dir("black_smile") / "black_smile_m100_r2.npz"
+    assert paths["val"] == sets_dir("black_smile") / "val.npz"
+    assert parse_model_name("black_smile_m100_r2") == ("black_smile_m100", 2)

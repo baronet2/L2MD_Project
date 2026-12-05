@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 
 from celebaflow import pair_plots
+from celebaflow.pair_sets import base_pair
 from celebaflow.guidance_mix import FINE_LAMS
 
 LAMS = np.array(FINE_LAMS)
@@ -18,10 +19,12 @@ def build_tree(root, pairs, ws):
     for pair in pairs:
         (root / "moments").mkdir(parents=True, exist_ok=True)
         json.dump({"lambda_star": 0.6 + 0.1 * pairs.index(pair), "se_jack": 0.05, "lambda_star_sens": 0.7,
+                   "var_J_sum": 3.0, "var_P_sum": 2.0, "cov_sum": 1.0, "b2_sum": 0.5,
                    "lambda_star_t": [0.8] * 20}, open(root / "moments" / f"{pair}.json", "w"))
-        (root / "judges" / pair).mkdir(parents=True)
-        json.dump({"ab_recall": 0.9, "balanced_acc": 0.9, "train_ab_rate": 0.1, "passes_gate": True},
-                  open(root / "judges" / pair / "val_metrics.json", "w"))
+        if not (root / "judges" / base_pair(pair)).exists():
+            (root / "judges" / base_pair(pair)).mkdir(parents=True)
+            json.dump({"ab_recall": 0.9, "balanced_acc": 0.9, "train_ab_rate": 0.1, "passes_gate": True},
+                      open(root / "judges" / base_pair(pair) / "val_metrics.json", "w"))
         for r in range(3):
             model = f"{pair}_r{r}"
             for w in ws:
@@ -52,8 +55,9 @@ def test_outputs_written(tmp_path, monkeypatch):
     grid = pd.read_csv(fig / "kid_hit_grid.csv")
     assert set(grid.method) == set(pair_plots.SAMPLE_METHODS) and (grid.n_replicates == 3).all()
     moments = pd.read_csv(fig / "moments.csv")
-    assert list(moments.columns) == ["pair", "log_lift", "lambda_star", "se_jack", "lambda_star_sens", "ab_recall",
-                                     "balanced_acc", "train_ab_rate", "passes_gate"]
+    assert list(moments.columns) == ["pair", "condition", "m", "log_lift", "lambda_star", "se_jack", "lambda_star_sens",
+                                     "b2_sum", "var_J_minus_cov", "var_P_minus_cov", "ab_recall", "balanced_acc",
+                                     "train_ab_rate", "passes_gate"]
     assert moments.passes_gate.all() and len(moments) == 2
 
 
@@ -120,3 +124,27 @@ def test_replaced_main_pair_not_in_no_cells(tmp_path, monkeypatch):
     pair_plots.main(["--eval_root", str(root / "eval"), "--moments", str(root / "moments"),
                      "--judges", str(root / "judges"), "--fig_dir", str(fig)])
     assert "black_smile" not in json.load(open(fig / "summary.json"))["exclusions"]["no_cells"]
+
+
+def test_variant_condition_analysed_with_base_judge(tmp_path, monkeypatch):
+    _, fig, summary = run_main(tmp_path, monkeypatch, ["black_smile", "black_smile_m100"])
+    names = {p.name for p in fig.iterdir()}
+    assert {"kid_vs_lambda_black_smile_m100.png", "hit_vs_lambda_black_smile.png", "samples_black_smile_m100_r2.png",
+            "lambda_star_by_m.png"} <= names
+    grid = pd.read_csv(fig / "kid_hit_grid.csv")
+    assert set(grid.condition) == {"black_smile", "black_smile_m100"} and set(grid.pair) == {"black_smile"}
+    assert set(grid.groupby("condition").m.first()) == {500, 100}
+    moments = pd.read_csv(fig / "moments.csv").set_index("condition")
+    assert moments.loc["black_smile_m100", "var_J_minus_cov"] == 2.0 and moments.loc["black_smile_m100", "var_P_minus_cov"] == 1.0
+    assert moments.loc["black_smile_m100", "passes_gate"] and moments.loc["black_smile_m100", "m"] == 100
+    assert summary["n_models_per_pair"] == {"black_smile": 3, "black_smile_m100": 3}
+
+
+def test_variant_dropped_when_base_judge_failed(tmp_path, monkeypatch):
+    root, fig = tmp_path / "root", tmp_path / "fig"
+    build_tree(root, ["black_smile", "bangs_smile", "bangs_smile_m100"], [1, 2])
+    json.dump({"passes_gate": False}, open(root / "judges" / "bangs_smile" / "val_metrics.json", "w"))
+    monkeypatch.setattr(pair_plots, "WS", [1, 2])
+    pair_plots.main(["--eval_root", str(root / "eval"), "--moments", str(root / "moments"),
+                     "--judges", str(root / "judges"), "--fig_dir", str(fig)])
+    assert set(pd.read_csv(fig / "kid_hit_grid.csv").condition) == {"black_smile"}

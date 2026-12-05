@@ -1,0 +1,28 @@
+{
+ "pairs": [
+  "black_smile",
+  "bangs_smile",
+  "bangs_blond",
+  "bangs_male",
+  "male_wavy",
+  "blond_male"
+ ],
+ "spares_used": [],
+ "exclusions": {
+  "judge_failed": [],
+  "judge_missing": [],
+  "spare_unused": [],
+  "no_cells": [],
+  "no_moments": [],
+  "no_samples": []
+ },
+ "n_models_per_pair": {
+  "bangs_blond": 5,
+  "bangs_male": 5,
+  "bangs_smile": 5,
+  "black_smile": 5,
+  "blond_male": 5,
+  "male_wavy": 5
+ },
+ "git_commit": "49fc71518859eea088dca9cc3e15fd97045b9516"
+}

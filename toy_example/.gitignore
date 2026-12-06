@@ -1,0 +1,4 @@
+__pycache__/
+.ipynb_checkpoints/
+/model_retrained.pt
+/AGENTS.md

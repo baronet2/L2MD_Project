@@ -1,0 +1,7 @@
+/work/
+__pycache__/
+.ipynb_checkpoints/
+/checkpoints/**/*.pt
+/checkpoints/**/*.pt.xz
+/AGENTS.md
+/pack_manifests/

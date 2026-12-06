@@ -1,0 +1,12 @@
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.15.0
+torchvision==0.29.2
+numpy==2.5.4
+pandas==3.1.1
+Pillow==13.0.0
+matplotlib==3.11.2
+pytorch-fid==0.3.0
+open-clip-torch==2.24.0
+jupyterlab==4.6.6
+nbconvert==7.17.2
+ipykernel==7.4.0
